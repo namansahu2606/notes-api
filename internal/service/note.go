@@ -1,0 +1,72 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/namansahu2606/notes-api/internal/model"
+)
+
+const maxTitleLength = 200
+
+var (
+	ErrNotFound    = model.ErrNotFound
+	ErrInvalidNote = errors.New("invalid note")
+)
+
+type NoteRepository interface {
+	Create(ctx context.Context, n model.Note) (model.Note, error)
+	List(ctx context.Context, search string) ([]model.Note, error)
+	Get(ctx context.Context, id uint) (model.Note, error)
+	Update(ctx context.Context, id uint, title, body string) (model.Note, error)
+	Delete(ctx context.Context, id uint) error
+}
+
+type NoteService struct {
+	repo NoteRepository
+}
+
+func NewNoteService(repo NoteRepository) *NoteService {
+	return &NoteService{repo: repo}
+}
+
+func (s *NoteService) Create(ctx context.Context, title, body string, pinned bool) (model.Note, error) {
+	title = strings.TrimSpace(title)
+	if err := validateTitle(title); err != nil {
+		return model.Note{}, err
+	}
+	return s.repo.Create(ctx, model.Note{Title: title, Body: body, Pinned: pinned})
+}
+
+func (s *NoteService) List(ctx context.Context, search string) ([]model.Note, error) {
+	return s.repo.List(ctx, strings.TrimSpace(search))
+}
+
+func (s *NoteService) Get(ctx context.Context, id uint) (model.Note, error) {
+	return s.repo.Get(ctx, id)
+}
+
+func (s *NoteService) Update(ctx context.Context, id uint, title, body string) (model.Note, error) {
+	title = strings.TrimSpace(title)
+	if err := validateTitle(title); err != nil {
+		return model.Note{}, err
+	}
+	return s.repo.Update(ctx, id, title, body)
+}
+
+func (s *NoteService) Delete(ctx context.Context, id uint) error {
+	return s.repo.Delete(ctx, id)
+}
+
+func validateTitle(title string) error {
+	if title == "" {
+		return fmt.Errorf("%w: title must not be blank", ErrInvalidNote)
+	}
+	if utf8.RuneCountInString(title) > maxTitleLength {
+		return fmt.Errorf("%w: title must be at most %d characters", ErrInvalidNote, maxTitleLength)
+	}
+	return nil
+}
