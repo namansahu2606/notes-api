@@ -1,0 +1,76 @@
+package repository
+
+import (
+	"context"
+	"errors"
+
+	"github.com/namansahu2606/notes-api/internal/model"
+	"gorm.io/gorm"
+)
+
+type GormNoteRepository struct {
+	db *gorm.DB
+}
+
+func NewGormNoteRepository(db *gorm.DB) *GormNoteRepository {
+	return &GormNoteRepository{db: db}
+}
+
+func (r *GormNoteRepository) Create(ctx context.Context, n model.Note) (model.Note, error) {
+	if err := r.db.WithContext(ctx).Create(&n).Error; err != nil {
+		return model.Note{}, err
+	}
+	return n, nil
+}
+
+func (r *GormNoteRepository) List(ctx context.Context, search string) ([]model.Note, error) {
+	notes := []model.Note{}
+	q := r.db.WithContext(ctx).Order("created_at DESC").Order("id DESC")
+	if search != "" {
+		q = q.Where("title ILIKE ?", "%"+search+"%")
+	}
+	if err := q.Find(&notes).Error; err != nil {
+		return nil, err
+	}
+	return notes, nil
+}
+
+func (r *GormNoteRepository) Get(ctx context.Context, id uint) (model.Note, error) {
+	var n model.Note
+	if err := r.db.WithContext(ctx).First(&n, id).Error; err != nil {
+		return model.Note{}, mapError(err)
+	}
+	return n, nil
+}
+
+func (r *GormNoteRepository) Update(ctx context.Context, id uint, title, body string) (model.Note, error) {
+	var n model.Note
+	if err := r.db.WithContext(ctx).First(&n, id).Error; err != nil {
+		return model.Note{}, mapError(err)
+	}
+	err := r.db.WithContext(ctx).Model(&n).
+		Select("Title", "Body").
+		Updates(model.Note{Title: title, Body: body}).Error
+	if err != nil {
+		return model.Note{}, err
+	}
+	return n, nil
+}
+
+func (r *GormNoteRepository) Delete(ctx context.Context, id uint) error {
+	res := r.db.WithContext(ctx).Delete(&model.Note{}, id)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return model.ErrNotFound
+	}
+	return nil
+}
+
+func mapError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.ErrNotFound
+	}
+	return err
+}

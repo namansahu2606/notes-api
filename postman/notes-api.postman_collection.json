@@ -1,0 +1,188 @@
+{
+  "info": {
+    "name": "notes-api",
+    "description": "Requests for notes-api v1. Run the folder top to bottom: 'Create a note' saves the new note's id in the noteId variable used by the later requests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080/api/v1" },
+    { "key": "noteId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "Create a note",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "const note = pm.response.json();",
+              "pm.test('returns the note', () => pm.expect(note.title).to.eql('Learning Go'));",
+              "pm.collectionVariables.set('noteId', note.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go\",\n  \"body\": \"Slices, maps and interfaces\",\n  \"pinned\": true\n}" },
+        "url": "{{baseUrl}}/notes"
+      }
+    },
+    {
+      "name": "Create a second note",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201));"] }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Shopping list\",\n  \"body\": \"Milk, bread\"\n}" },
+        "url": "{{baseUrl}}/notes"
+      }
+    },
+    {
+      "name": "List notes (newest first)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "const notes = pm.response.json();",
+              "pm.test('newest first', () => {",
+              "  for (let i = 1; i < notes.length; i++) {",
+              "    pm.expect(new Date(notes[i - 1].created_at) >= new Date(notes[i].created_at)).to.be.true;",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": { "method": "GET", "url": "{{baseUrl}}/notes" }
+    },
+    {
+      "name": "Search notes (?search=go)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('only titles containing go', () => {",
+              "  pm.response.json().forEach(n => pm.expect(n.title.toLowerCase()).to.include('go'));",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/notes?search=go", "host": ["{{baseUrl}}"], "path": ["notes"], "query": [{ "key": "search", "value": "go" }] }
+      }
+    },
+    {
+      "name": "Search with SQL injection attempt",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('returns nothing', () => pm.expect(pm.response.json()).to.eql([]));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/notes?search='; DROP TABLE notes;--", "host": ["{{baseUrl}}"], "path": ["notes"], "query": [{ "key": "search", "value": "'; DROP TABLE notes;--" }] }
+      }
+    },
+    {
+      "name": "Get a note",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"] }
+        }
+      ],
+      "request": { "method": "GET", "url": "{{baseUrl}}/notes/{{noteId}}" }
+    },
+    {
+      "name": "Update a note",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('title updated', () => pm.expect(pm.response.json().title).to.eql('Learning Go, part 2'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go, part 2\",\n  \"body\": \"Goroutines and channels\"\n}" },
+        "url": "{{baseUrl}}/notes/{{noteId}}"
+      }
+    },
+    {
+      "name": "Create with missing title (400)",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"] }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"body\": \"no title\"\n}" },
+        "url": "{{baseUrl}}/notes"
+      }
+    },
+    {
+      "name": "Get with invalid id (400)",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"] }
+        }
+      ],
+      "request": { "method": "GET", "url": "{{baseUrl}}/notes/abc" }
+    },
+    {
+      "name": "Delete a note",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('204 No Content', () => pm.response.to.have.status(204));"] }
+        }
+      ],
+      "request": { "method": "DELETE", "url": "{{baseUrl}}/notes/{{noteId}}" }
+    },
+    {
+      "name": "Get the deleted note (404)",
+      "event": [
+        {
+          "listen": "test",
+          "script": { "type": "text/javascript", "exec": ["pm.test('404 Not Found', () => pm.response.to.have.status(404));"] }
+        }
+      ],
+      "request": { "method": "GET", "url": "{{baseUrl}}/notes/{{noteId}}" }
+    }
+  ]
+}
