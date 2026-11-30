@@ -28,6 +28,8 @@ func ValidationDetails(err error) map[string]string {
 				out[field] = "must be at most " + fe.Param() + " characters"
 			case "oneof":
 				out[field] = "must be one of: " + fe.Param()
+			case "email":
+				out[field] = "must be a valid email address"
 			default:
 				out[field] = "is invalid"
 			}
