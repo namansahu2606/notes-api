@@ -37,7 +37,8 @@ func main() {
 	svc := service.NewNoteService(repo)
 	notes := handler.NewNoteHandler(svc)
 
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.Logger(), handler.Recovery(), handler.ErrorHandler())
 
 	v1 := r.Group("/api/v1")
 	{
