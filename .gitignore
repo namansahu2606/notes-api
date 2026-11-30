@@ -1,0 +1,12 @@
+# Compiled binaries
+/api
+/notes-api
+*.exe
+
+# Local settings and secrets
+.env
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
