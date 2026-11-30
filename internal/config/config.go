@@ -11,9 +11,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const minJWTSecretLength = 32
+
 type Config struct {
 	Port        string
 	DatabaseURL string
+	JWTSecret   string
 	LogLevel    string
 }
 
@@ -25,6 +28,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Port:        getenv("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
+		JWTSecret:   os.Getenv("JWT_SECRET"),
 		LogLevel:    getenv("LOG_LEVEL", "info"),
 	}
 
@@ -42,6 +46,12 @@ func (c Config) validate() error {
 	}
 	if c.DatabaseURL == "" {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
+	}
+	switch {
+	case c.JWTSecret == "":
+		problems = append(problems, errors.New("JWT_SECRET is required"))
+	case len(c.JWTSecret) < minJWTSecretLength:
+		problems = append(problems, fmt.Errorf("JWT_SECRET is too weak: use at least %d characters", minJWTSecretLength))
 	}
 	if !slices.Contains([]string{"debug", "info", "warn", "error"}, c.LogLevel) {
 		problems = append(problems, fmt.Errorf("LOG_LEVEL must be debug, info, warn or error, got %q", c.LogLevel))

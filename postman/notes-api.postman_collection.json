@@ -1,14 +1,174 @@
 {
   "info": {
     "name": "notes-api",
-    "description": "Requests for notes-api v1. Run the folder top to bottom: 'Create a note' saves the new note's id in the noteId variable used by the later requests.",
+    "description": "Requests for notes-api v3. Run the collection top to bottom: 'Register' picks a fresh email, 'Log in' stores the JWT in the token variable, and 'Create a note' saves the new note's id in noteId for the later requests.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:8080/api/v1" },
-    { "key": "noteId", "value": "1" }
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080/api/v1"
+    },
+    {
+      "key": "noteId",
+      "value": "1"
+    },
+    {
+      "key": "email",
+      "value": ""
+    },
+    {
+      "key": "password",
+      "value": "correct-horse"
+    },
+    {
+      "key": "token",
+      "value": ""
+    }
   ],
   "item": [
+    {
+      "name": "Register",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('email', `user${Date.now()}@example.com`);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "const user = pm.response.json();",
+              "pm.test('no password or hash in response', () => {",
+              "  pm.expect(user).to.not.have.property('password');",
+              "  pm.expect(user).to.not.have.property('password_hash');",
+              "  pm.expect(JSON.stringify(user)).to.not.include('$2a$');",
+              "});",
+              "pm.test('role defaults to user', () => pm.expect(user.role).to.eql('user'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/auth/register"
+      }
+    },
+    {
+      "name": "Register the same email again (409)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+              "pm.test('EMAIL_TAKEN', () => pm.expect(pm.response.json().code).to.eql('EMAIL_TAKEN'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/auth/register"
+      }
+    },
+    {
+      "name": "Log in",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "const res = pm.response.json();",
+              "pm.test('returns a bearer token', () => {",
+              "  pm.expect(res.token_type).to.eql('Bearer');",
+              "  pm.expect(res.token.split('.')).to.have.length(3);",
+              "});",
+              "const payload = JSON.parse(atob(res.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));",
+              "pm.test('claims sub, role, iat, exp (15 min)', () => {",
+              "  pm.expect(payload.sub).to.be.a('string');",
+              "  pm.expect(payload.role).to.eql('user');",
+              "  pm.expect(payload.exp - payload.iat).to.eql(900);",
+              "});",
+              "pm.collectionVariables.set('token', res.token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/auth/login"
+      }
+    },
+    {
+      "name": "Log in with wrong password (401)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+              "pm.test('INVALID_CREDENTIALS', () => pm.expect(pm.response.json().code).to.eql('INVALID_CREDENTIALS'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"wrong-password\"\n}"
+        },
+        "url": "{{baseUrl}}/auth/login"
+      }
+    },
     {
       "name": "Create a note",
       "event": [
@@ -27,8 +187,16 @@
       ],
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go\",\n  \"body\": \"Slices, maps and interfaces\",\n  \"pinned\": true,\n  \"priority\": \"high\"\n}" },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Learning Go\",\n  \"body\": \"Slices, maps and interfaces\",\n  \"pinned\": true,\n  \"priority\": \"high\"\n}"
+        },
         "url": "{{baseUrl}}/notes"
       }
     },
@@ -37,13 +205,26 @@
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));"
+            ]
+          }
         }
       ],
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Shopping list\",\n  \"body\": \"Milk, bread\"\n}" },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Shopping list\",\n  \"body\": \"Milk, bread\"\n}"
+        },
         "url": "{{baseUrl}}/notes"
       }
     },
@@ -66,7 +247,10 @@
           }
         }
       ],
-      "request": { "method": "GET", "url": "{{baseUrl}}/notes" }
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/notes"
+      }
     },
     {
       "name": "Search notes (?search=go)",
@@ -86,7 +270,21 @@
       ],
       "request": {
         "method": "GET",
-        "url": { "raw": "{{baseUrl}}/notes?search=go", "host": ["{{baseUrl}}"], "path": ["notes"], "query": [{ "key": "search", "value": "go" }] }
+        "url": {
+          "raw": "{{baseUrl}}/notes?search=go",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notes"
+          ],
+          "query": [
+            {
+              "key": "search",
+              "value": "go"
+            }
+          ]
+        }
       }
     },
     {
@@ -105,7 +303,21 @@
       ],
       "request": {
         "method": "GET",
-        "url": { "raw": "{{baseUrl}}/notes?search='; DROP TABLE notes;--", "host": ["{{baseUrl}}"], "path": ["notes"], "query": [{ "key": "search", "value": "'; DROP TABLE notes;--" }] }
+        "url": {
+          "raw": "{{baseUrl}}/notes?search='; DROP TABLE notes;--",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notes"
+          ],
+          "query": [
+            {
+              "key": "search",
+              "value": "'; DROP TABLE notes;--"
+            }
+          ]
+        }
       }
     },
     {
@@ -113,10 +325,18 @@
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));"
+            ]
+          }
         }
       ],
-      "request": { "method": "GET", "url": "{{baseUrl}}/notes/{{noteId}}" }
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/notes/{{noteId}}"
+      }
     },
     {
       "name": "Update a note",
@@ -134,8 +354,16 @@
       ],
       "request": {
         "method": "PUT",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go, part 2\",\n  \"body\": \"Goroutines and channels\"\n}" },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Learning Go, part 2\",\n  \"body\": \"Goroutines and channels\"\n}"
+        },
         "url": "{{baseUrl}}/notes/{{noteId}}"
       }
     },
@@ -160,8 +388,16 @@
       ],
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"title\": \"x\",\n  \"priority\": \"urgent\"\n}" },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"x\",\n  \"priority\": \"urgent\"\n}"
+        },
         "url": "{{baseUrl}}/notes"
       }
     },
@@ -170,30 +406,55 @@
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('400 Bad Request', () => pm.response.to.have.status(400));"
+            ]
+          }
         }
       ],
-      "request": { "method": "GET", "url": "{{baseUrl}}/notes/abc" }
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/notes/abc"
+      }
     },
     {
       "name": "Delete a note",
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('204 No Content', () => pm.response.to.have.status(204));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+            ]
+          }
         }
       ],
-      "request": { "method": "DELETE", "url": "{{baseUrl}}/notes/{{noteId}}" }
+      "request": {
+        "method": "DELETE",
+        "url": "{{baseUrl}}/notes/{{noteId}}"
+      }
     },
     {
       "name": "Get the deleted note (404)",
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('404 Not Found', () => pm.response.to.have.status(404));", "pm.test('standard error shape', () => pm.expect(pm.response.json().code).to.eql('NOT_FOUND'));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('404 Not Found', () => pm.response.to.have.status(404));",
+              "pm.test('standard error shape', () => pm.expect(pm.response.json().code).to.eql('NOT_FOUND'));"
+            ]
+          }
         }
       ],
-      "request": { "method": "GET", "url": "{{baseUrl}}/notes/{{noteId}}" }
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/notes/{{noteId}}"
+      }
     }
   ]
 }

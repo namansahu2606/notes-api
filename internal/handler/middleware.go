@@ -53,6 +53,10 @@ func statusFor(code string) int {
 		return http.StatusBadRequest
 	case apperror.CodeNotFound:
 		return http.StatusNotFound
+	case apperror.CodeEmailTaken:
+		return http.StatusConflict
+	case apperror.CodeInvalidCredentials:
+		return http.StatusUnauthorized
 	default:
 		return http.StatusInternalServerError
 	}

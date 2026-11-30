@@ -2,7 +2,7 @@
 
 A notes REST API built with Gin, GORM and PostgreSQL, using a handler → service → repository layout.
 
-This is **v1**: anyone who can reach the API can read and change every note. Login and note owners come in later versions.
+This is **v3**: users can register and log in to get a JWT. Notes are not tied to users yet, so anyone can still read and change every note; note owners come in v4.
 
 ## Requirements
 
@@ -24,7 +24,7 @@ This is **v1**: anyone who can reach the API can read and change every note. Log
    ```bash
    git clone git@github.com:namansahu2606/notes-api.git
    cd notes-api
-   cp .env.example .env
+   cp .env.example .env    # then set a real JWT_SECRET
    ```
 
 3. Run:
@@ -33,7 +33,7 @@ This is **v1**: anyone who can reach the API can read and change every note. Log
    go run ./cmd/api
    ```
 
-   It logs `connected to database` and `migrated notes table`, then listens on port 8080.
+   It logs `connected to database` and `migrated users and notes tables`, then listens on port 8080.
 
 ## Settings
 
@@ -43,6 +43,7 @@ Read from environment variables, or from `.env` in development (`.env` is never 
 |---|---|---|
 | `PORT` | no | `8080` |
 | `DATABASE_URL` | yes | |
+| `JWT_SECRET` | yes, at least 32 characters | |
 | `LOG_LEVEL` | no | `info` (`debug` turns on Gin debug mode) |
 
 A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_URL is required`.
@@ -51,6 +52,8 @@ A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_
 
 | Method | Path | Does | Success | Errors |
 |---|---|---|---|---|
+| POST | `/api/v1/auth/register` | Create an account | 201 + the user | 400, 409 |
+| POST | `/api/v1/auth/login` | Log in | 200 + a JWT | 400, 401 |
 | POST | `/api/v1/notes` | Create a note | 201 + the note | 400 |
 | GET | `/api/v1/notes` | List notes, newest first; `?search=` filters by title | 200 + list | |
 | GET | `/api/v1/notes/:id` | Get one note | 200 + the note | 400, 404 |
@@ -78,6 +81,26 @@ A note:
 | `priority` | optional, `low`, `medium` or `high`; defaults to `medium` on create, unchanged on update if left out |
 | `pinned` | optional on create |
 
+## Authentication
+
+**Register** with an email and a password of at least 8 characters:
+
+```json
+{"email": "naman@example.com", "password": "correct-horse"}
+```
+
+The password is hashed with bcrypt (cost 12) before it is stored; the response and the logs never contain it or its hash. Emails are stored in lower case, and a unique index on `users.email` rejects duplicates with `409 EMAIL_TAKEN`, even when two requests arrive at the same time.
+
+**Log in** with the same body to get a token:
+
+```json
+{"token": "eyJhbGciOiJIUzI1NiIs...", "token_type": "Bearer", "expires_in": 900}
+```
+
+The token is an HS256 JWT signed with `JWT_SECRET`. Its claims are `sub` (user id), `role` (`user` by default), `iat` and `exp` (15 minutes later). A wrong password or unknown email both return `401 INVALID_CREDENTIALS`, so the API does not reveal which emails exist.
+
+## Notes
+
 - `?search=` matches titles case-insensitively (`title ILIKE '%go%'`) using a parameterised query, so input like `'; DROP TABLE notes;--` is treated as text, not SQL.
 
 ## Errors
@@ -99,7 +122,9 @@ Every error response has the same shape:
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | a field breaks a rule, or the id is not a positive integer; `details` maps each field to its message |
 | 400 | `INVALID_JSON` | the body is not valid JSON |
+| 401 | `INVALID_CREDENTIALS` | wrong email or password on login |
 | 404 | `NOT_FOUND` | no note with that id |
+| 409 | `EMAIL_TAKEN` | registering an email that already has an account |
 | 500 | `INTERNAL` | anything unexpected, including a panic; the details are logged on the server, never sent to the client |
 
 `details` is left out when there is nothing field-specific to report.
@@ -107,6 +132,15 @@ Every error response has the same shape:
 ## Try it with curl
 
 ```bash
+curl -i -X POST localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 201
+curl -i -X POST localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 409 EMAIL_TAKEN
+curl -i -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 200 + token
+curl -i -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"naman@example.com","password":"wrong-horse"}'                      # 401 INVALID_CREDENTIALS
+
 curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
   -d '{"title":"Learning Go","body":"Slices, maps and interfaces","pinned":true,"priority":"high"}'  # 201
 curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
@@ -136,10 +170,10 @@ notes-api/
 ├── internal/
 │   ├── config/              Config struct and Load(): .env, defaults and validation
 │   ├── database/            connects to PostgreSQL with GORM
-│   ├── model/               Note and ErrNotFound
-│   ├── repository/          GormNoteRepository (every query uses WithContext)
-│   ├── service/             NoteService, the NoteRepository interface and title rules
-│   └── handler/             request DTOs with binding tags, ErrorHandler and Recovery middleware
+│   ├── model/               Note and User
+│   ├── repository/          GormNoteRepository and GormUserRepository (every query uses WithContext)
+│   ├── service/             NoteService and AuthService (bcrypt, JWT) with their repository interfaces
+│   └── handler/             request DTOs with binding tags, auth and note handlers, ErrorHandler and Recovery
 ├── pkg/
 │   ├── apperror/            AppError and error codes
 │   └── response/            ErrorResponse and ValidationDetails
@@ -151,4 +185,5 @@ notes-api/
 ```bash
 go build ./...
 go vet ./...
+go test ./internal/service/...
 ```

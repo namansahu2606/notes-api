@@ -1,10 +1,12 @@
 package apperror
 
 const (
-	CodeValidationFailed = "VALIDATION_FAILED"
-	CodeInvalidJSON      = "INVALID_JSON"
-	CodeNotFound         = "NOT_FOUND"
-	CodeInternal         = "INTERNAL"
+	CodeValidationFailed   = "VALIDATION_FAILED"
+	CodeInvalidJSON        = "INVALID_JSON"
+	CodeNotFound           = "NOT_FOUND"
+	CodeEmailTaken         = "EMAIL_TAKEN"
+	CodeInvalidCredentials = "INVALID_CREDENTIALS"
+	CodeInternal           = "INTERNAL"
 )
 
 type AppError struct {
