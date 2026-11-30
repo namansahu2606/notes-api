@@ -43,14 +43,18 @@ func (r *GormNoteRepository) Get(ctx context.Context, id uint) (model.Note, erro
 	return n, nil
 }
 
-func (r *GormNoteRepository) Update(ctx context.Context, id uint, title, body string) (model.Note, error) {
+func (r *GormNoteRepository) Update(ctx context.Context, id uint, title, body, priority string) (model.Note, error) {
 	var n model.Note
 	if err := r.db.WithContext(ctx).First(&n, id).Error; err != nil {
 		return model.Note{}, mapError(err)
 	}
+	fields := []any{"Title", "Body"}
+	if priority != "" {
+		fields = append(fields, "Priority")
+	}
 	err := r.db.WithContext(ctx).Model(&n).
-		Select("Title", "Body").
-		Updates(model.Note{Title: title, Body: body}).Error
+		Select(fields[0], fields[1:]...).
+		Updates(model.Note{Title: title, Body: body, Priority: priority}).Error
 	if err != nil {
 		return model.Note{}, err
 	}

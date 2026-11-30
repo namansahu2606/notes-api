@@ -1,0 +1,26 @@
+package apperror
+
+const (
+	CodeValidationFailed = "VALIDATION_FAILED"
+	CodeInvalidJSON      = "INVALID_JSON"
+	CodeNotFound         = "NOT_FOUND"
+	CodeInternal         = "INTERNAL"
+)
+
+type AppError struct {
+	Code    string
+	Message string
+	Details map[string]string
+}
+
+func (e *AppError) Error() string {
+	return e.Code + ": " + e.Message
+}
+
+func Validation(message string, details map[string]string) *AppError {
+	return &AppError{Code: CodeValidationFailed, Message: message, Details: details}
+}
+
+func InvalidJSON(message string) *AppError {
+	return &AppError{Code: CodeInvalidJSON, Message: message}
+}

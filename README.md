@@ -54,10 +54,8 @@ A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_
 | POST | `/api/v1/notes` | Create a note | 201 + the note | 400 |
 | GET | `/api/v1/notes` | List notes, newest first; `?search=` filters by title | 200 + list | |
 | GET | `/api/v1/notes/:id` | Get one note | 200 + the note | 400, 404 |
-| PUT | `/api/v1/notes/:id` | Update title and body | 200 + the note | 400, 404 |
+| PUT | `/api/v1/notes/:id` | Update title, body and priority | 200 + the note | 400, 404 |
 | DELETE | `/api/v1/notes/:id` | Delete a note | 204, no body | 400, 404 |
-
-Invalid input returns **400**, an unknown id returns **404**, and anything unexpected returns **500**. Error bodies look like `{"error": "note not found"}`.
 
 A note:
 
@@ -67,20 +65,50 @@ A note:
   "title": "Learning Go",
   "body": "Slices, maps and interfaces",
   "pinned": true,
+  "priority": "high",
   "created_at": "2026-11-30T21:30:00Z",
   "updated_at": "2026-11-30T21:30:00Z"
 }
 ```
 
-- `title` is required, not blank, at most 200 characters.
-- `body` and `pinned` are optional on create. `PUT` updates `title` and `body`.
+| Field | Rules |
+|---|---|
+| `title` | required, 2–200 characters, not only spaces |
+| `body` | optional, at most 10000 characters |
+| `priority` | optional, `low`, `medium` or `high`; defaults to `medium` on create, unchanged on update if left out |
+| `pinned` | optional on create |
+
 - `?search=` matches titles case-insensitively (`title ILIKE '%go%'`) using a parameterised query, so input like `'; DROP TABLE notes;--` is treated as text, not SQL.
+
+## Errors
+
+Every error response has the same shape:
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "Request body is invalid",
+  "details": {
+    "title": "must be at least 2 characters",
+    "priority": "must be one of: low medium high"
+  }
+}
+```
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | a field breaks a rule, or the id is not a positive integer; `details` maps each field to its message |
+| 400 | `INVALID_JSON` | the body is not valid JSON |
+| 404 | `NOT_FOUND` | no note with that id |
+| 500 | `INTERNAL` | anything unexpected, including a panic; the details are logged on the server, never sent to the client |
+
+`details` is left out when there is nothing field-specific to report.
 
 ## Try it with curl
 
 ```bash
 curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
-  -d '{"title":"Learning Go","body":"Slices, maps and interfaces","pinned":true}'   # 201
+  -d '{"title":"Learning Go","body":"Slices, maps and interfaces","pinned":true,"priority":"high"}'  # 201
 curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
   -d '{"title":"Shopping list","body":"Milk, bread"}'                               # 201
 curl -i localhost:8080/api/v1/notes                                                # 200, newest first
@@ -90,10 +118,10 @@ curl -i localhost:8080/api/v1/notes/1                                           
 curl -i -X PUT localhost:8080/api/v1/notes/1 -H 'Content-Type: application/json' \
   -d '{"title":"Learning Go, part 2","body":"Goroutines and channels"}'            # 200
 curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
-  -d '{"body":"no title"}'                                                         # 400
+  -d '{"title":"x","priority":"urgent"}'                                           # 400 VALIDATION_FAILED
 curl -i localhost:8080/api/v1/notes/abc                                            # 400
 curl -i -X DELETE localhost:8080/api/v1/notes/1                                    # 204
-curl -i localhost:8080/api/v1/notes/1                                              # 404
+curl -i localhost:8080/api/v1/notes/1                                              # 404 NOT_FOUND
 ```
 
 ## Try it with Postman
@@ -111,7 +139,10 @@ notes-api/
 │   ├── model/               Note and ErrNotFound
 │   ├── repository/          GormNoteRepository (every query uses WithContext)
 │   ├── service/             NoteService, the NoteRepository interface and title rules
-│   └── handler/             request DTOs, binding and error → status mapping
+│   └── handler/             request DTOs with binding tags, ErrorHandler and Recovery middleware
+├── pkg/
+│   ├── apperror/            AppError and error codes
+│   └── response/            ErrorResponse and ValidationDetails
 └── postman/                 Postman collection
 ```
 

@@ -28,7 +28,7 @@
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go\",\n  \"body\": \"Slices, maps and interfaces\",\n  \"pinned\": true\n}" },
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"Learning Go\",\n  \"body\": \"Slices, maps and interfaces\",\n  \"pinned\": true,\n  \"priority\": \"high\"\n}" },
         "url": "{{baseUrl}}/notes"
       }
     },
@@ -140,17 +140,28 @@
       }
     },
     {
-      "name": "Create with missing title (400)",
+      "name": "Create with invalid fields (400)",
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"] }
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+              "const err = pm.response.json();",
+              "pm.test('standard error shape', () => pm.expect(err.code).to.eql('VALIDATION_FAILED'));",
+              "pm.test('field messages', () => {",
+              "  pm.expect(err.details.title).to.eql('must be at least 2 characters');",
+              "  pm.expect(err.details.priority).to.eql('must be one of: low medium high');",
+              "});"
+            ]
+          }
         }
       ],
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\n  \"body\": \"no title\"\n}" },
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"x\",\n  \"priority\": \"urgent\"\n}" },
         "url": "{{baseUrl}}/notes"
       }
     },
@@ -179,7 +190,7 @@
       "event": [
         {
           "listen": "test",
-          "script": { "type": "text/javascript", "exec": ["pm.test('404 Not Found', () => pm.response.to.have.status(404));"] }
+          "script": { "type": "text/javascript", "exec": ["pm.test('404 Not Found', () => pm.response.to.have.status(404));", "pm.test('standard error shape', () => pm.expect(pm.response.json().code).to.eql('NOT_FOUND'));"] }
         }
       ],
       "request": { "method": "GET", "url": "{{baseUrl}}/notes/{{noteId}}" }
