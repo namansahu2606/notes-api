@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/namansahu2606/notes-api/internal/service"
+	"go.uber.org/zap"
 )
 
 type RouterConfig struct {
@@ -13,11 +15,13 @@ type RouterConfig struct {
 	Auth  *service.AuthService
 	Users *service.UserService
 
+	Logger *zap.Logger
+	Ready  func(context.Context) error
+
 	CORSAllowedOrigins []string
 	TrustedProxies     []string
 	GlobalRateLimit    int
 	LoginRateLimit     int
-	RequestLogging     bool
 }
 
 func NewRouter(cfg RouterConfig) (*gin.Engine, error) {
@@ -29,19 +33,26 @@ func NewRouter(cfg RouterConfig) (*gin.Engine, error) {
 	if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
 		return nil, err
 	}
-	if cfg.RequestLogging {
-		r.Use(gin.Logger())
+	log := cfg.Logger
+	if log == nil {
+		log = zap.NewNop()
 	}
-	r.Use(Recovery(), SecurityHeaders(), ErrorHandler())
+	ready := cfg.Ready
+	if ready == nil {
+		ready = func(context.Context) error { return nil }
+	}
+
+	r.Use(RequestID(), RequestLogger(log, "/healthz", "/readyz"), Recovery(log), SecurityHeaders(), ErrorHandler(log))
+
+	probes := []string{http.MethodGet, http.MethodHead}
+	r.Match(probes, "/healthz", Healthz)
+	r.Match(probes, "/readyz", Readyz(ready, log))
+
 	if len(cfg.CORSAllowedOrigins) > 0 {
 		r.Use(CORS(cfg.CORSAllowedOrigins))
 	}
 	r.Use(NewRateLimiter(cfg.GlobalRateLimit, time.Minute).Middleware())
 	loginLimiter := NewRateLimiter(cfg.LoginRateLimit, time.Minute)
-
-	r.Match([]string{http.MethodGet, http.MethodHead}, "/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
 
 	v1 := r.Group("/api/v1")
 	{

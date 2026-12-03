@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,9 @@ import (
 	"github.com/namansahu2606/notes-api/internal/model"
 	"github.com/namansahu2606/notes-api/internal/service"
 	"github.com/namansahu2606/notes-api/pkg/response"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -239,7 +244,8 @@ func TestEndpoints(t *testing.T) {
 		{"admin users without token", "GET", "/api/v1/admin/users", nil, none, 401, "UNAUTHORIZED"},
 		{"admin users as normal user", "GET", "/api/v1/admin/users", nil, as("alice"), 403, "FORBIDDEN"},
 
-		{"health", "GET", "/health", nil, none, 200, ""},
+		{"healthz", "GET", "/healthz", nil, none, 200, ""},
+		{"readyz", "GET", "/readyz", nil, none, 200, ""},
 		{"unknown route", "GET", "/api/v1/nope", nil, none, 404, ""},
 	}
 
@@ -343,7 +349,7 @@ func TestLoginRateLimit(t *testing.T) {
 	if errRes.Code != "RATE_LIMITED" {
 		t.Errorf("code = %q, want RATE_LIMITED", errRes.Code)
 	}
-	if w := env.do(t, "GET", "/health", ""); w.Code != http.StatusOK {
+	if w := env.do(t, "GET", "/api/v1/notes", ""); w.Code != http.StatusUnauthorized {
 		t.Errorf("other routes limited too: %d", w.Code)
 	}
 }
@@ -351,12 +357,17 @@ func TestLoginRateLimit(t *testing.T) {
 func TestGlobalRateLimit(t *testing.T) {
 	env := newTestRouter(t, func(c *RouterConfig) { c.GlobalRateLimit = 3 })
 	for i := 1; i <= 3; i++ {
-		if w := env.do(t, "GET", "/health", ""); w.Code != http.StatusOK {
-			t.Fatalf("request %d = %d, want 200", i, w.Code)
+		if w := env.do(t, "GET", "/api/v1/notes", ""); w.Code != http.StatusUnauthorized {
+			t.Fatalf("request %d = %d, want 401", i, w.Code)
 		}
 	}
-	if w := env.do(t, "GET", "/health", ""); w.Code != http.StatusTooManyRequests {
+	if w := env.do(t, "GET", "/api/v1/notes", ""); w.Code != http.StatusTooManyRequests {
 		t.Errorf("fourth request = %d, want 429", w.Code)
+	}
+	for _, probe := range []string{"/healthz", "/readyz"} {
+		if w := env.do(t, "GET", probe, ""); w.Code != http.StatusOK {
+			t.Errorf("%s = %d after the limit, want 200: probes are not rate limited", probe, w.Code)
+		}
 	}
 }
 
@@ -417,7 +428,7 @@ func TestCORS(t *testing.T) {
 
 func TestSecurityHeaders(t *testing.T) {
 	env := newTestRouter(t)
-	w := env.do(t, http.MethodHead, "/health", "")
+	w := env.do(t, http.MethodHead, "/healthz", "")
 	want := map[string]string{
 		"X-Content-Type-Options":     "nosniff",
 		"X-Frame-Options":            "DENY",
@@ -428,7 +439,7 @@ func TestSecurityHeaders(t *testing.T) {
 		"Cache-Control":              "no-store",
 	}
 	if w.Code != http.StatusOK {
-		t.Fatalf("HEAD /health = %d", w.Code)
+		t.Fatalf("HEAD /healthz = %d", w.Code)
 	}
 	for k, v := range want {
 		if got := w.Header().Get(k); got != v {
@@ -452,7 +463,7 @@ func TestUnexpectedErrorsAreHidden(t *testing.T) {
 
 func TestRecoveryReturnsJSON(t *testing.T) {
 	r := gin.New()
-	r.Use(Recovery())
+	r.Use(Recovery(zap.NewNop()))
 	r.GET("/boom", func(*gin.Context) { panic("secret detail") })
 
 	w := httptest.NewRecorder()
@@ -469,5 +480,122 @@ func TestInvalidTrustedProxy(t *testing.T) {
 	_, err := NewRouter(RouterConfig{TrustedProxies: []string{"not-an-ip"}, GlobalRateLimit: 1, LoginRateLimit: 1})
 	if err == nil {
 		t.Error("NewRouter accepted an invalid trusted proxy")
+	}
+}
+
+func TestRequestIDAndRequestLog(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	env := newTestRouter(t, func(c *RouterConfig) { c.Logger = zap.New(core) })
+	env.signUp(t, "alice", service.RoleUser)
+	logs.TakeAll()
+
+	w := env.do(t, "GET", "/api/v1/notes?search=secret", "", env.bearer("alice")...)
+	id := w.Header().Get("X-Request-ID")
+	if len(id) != 32 {
+		t.Fatalf("X-Request-ID = %q, want a generated 32-character id", id)
+	}
+
+	entries := logs.FilterMessage("request").AllUntimed()
+	if len(entries) != 1 {
+		t.Fatalf("got %d request log lines, want exactly 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	want := map[string]any{
+		"request_id": id,
+		"method":     "GET",
+		"path":       "/api/v1/notes",
+		"status":     int64(200),
+		"user_id":    uint64(1),
+	}
+	for k, v := range want {
+		if fields[k] != v {
+			t.Errorf("log field %s = %#v, want %#v", k, fields[k], v)
+		}
+	}
+	if _, ok := fields["latency"]; !ok {
+		t.Error("log line has no latency")
+	}
+	if strings.Contains(fmt.Sprint(fields), "secret") || strings.Contains(fmt.Sprint(fields), env.tokens["alice"]) {
+		t.Error("log line contains the query string or the token")
+	}
+	if entries[0].Level != zapcore.InfoLevel {
+		t.Errorf("200 logged at %s, want info", entries[0].Level)
+	}
+}
+
+func TestRequestLogLevels(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	env := newTestRouter(t, func(c *RouterConfig) { c.Logger = zap.New(core) })
+	env.notes.listErr = errors.New("database is down")
+
+	tests := []struct {
+		path  string
+		auth  bool
+		level zapcore.Level
+	}{
+		{"/healthz", false, zapcore.DebugLevel},
+		{"/api/v1/notes", false, zapcore.WarnLevel},
+		{"/api/v1/notes", true, zapcore.ErrorLevel},
+	}
+	env.signUp(t, "alice", service.RoleUser)
+	for _, tt := range tests {
+		logs.TakeAll()
+		var headers []string
+		if tt.auth {
+			headers = env.bearer("alice")
+		}
+		w := env.do(t, "GET", tt.path, "", headers...)
+		entries := logs.FilterMessage("request").AllUntimed()
+		if len(entries) != 1 || entries[0].Level != tt.level {
+			t.Errorf("%s (%d) logged %v, want one line at %s", tt.path, w.Code, entries, tt.level)
+		}
+		if w.Code == http.StatusInternalServerError {
+			errs := logs.FilterMessage("unexpected error").AllUntimed()
+			if len(errs) != 1 || errs[0].ContextMap()["request_id"] != w.Header().Get("X-Request-ID") {
+				t.Errorf("500 error log = %v, want one line with the same request_id", errs)
+			}
+		}
+	}
+}
+
+func TestIncomingRequestID(t *testing.T) {
+	env := newTestRouter(t)
+	tests := []struct {
+		incoming string
+		keep     bool
+	}{
+		{"abc-123_DEF.9", true},
+		{"has spaces in it", false},
+		{strings.Repeat("a", 65), false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		w := env.do(t, "GET", "/healthz", "", "X-Request-ID", tt.incoming)
+		got := w.Header().Get("X-Request-ID")
+		if (got == tt.incoming) != tt.keep || got == "" {
+			t.Errorf("incoming %q -> %q, keep=%v", tt.incoming, got, tt.keep)
+		}
+	}
+}
+
+func TestReadyzWhenDatabaseIsDown(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	env := newTestRouter(t, func(c *RouterConfig) {
+		c.Logger = zap.New(core)
+		c.Ready = func(context.Context) error { return errors.New("dial tcp 127.0.0.1:5432: connection refused") }
+	})
+
+	w := env.do(t, "GET", "/readyz", "")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz = %d, want 503", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "127.0.0.1") {
+		t.Errorf("/readyz leaks the error: %s", w.Body)
+	}
+	if w := env.do(t, "GET", "/healthz", ""); w.Code != http.StatusOK {
+		t.Errorf("/healthz = %d while the database is down, want 200", w.Code)
+	}
+	if logs.FilterMessage("readiness check failed").Len() != 1 {
+		t.Error("failed readiness check was not logged")
 	}
 }

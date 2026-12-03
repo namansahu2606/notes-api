@@ -2,7 +2,7 @@
 
 A notes REST API built with Gin, GORM and PostgreSQL, using a handler → service → repository layout.
 
-This is **v6**: JWT auth, note ownership, admin routes, refresh tokens (v4) and the security hardening of v5 (injection-safe queries, CORS, rate limits, security headers), now covered by service, handler and PostgreSQL integration tests.
+This is **v7**: JWT auth, note ownership, admin routes and refresh tokens (v4), security hardening (v5) and tests (v6), plus structured logging with zap, request IDs, health and readiness probes, and graceful shutdown.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ This is **v6**: JWT auth, note ownership, admin routes, refresh tokens (v4) and 
    go run ./cmd/api
    ```
 
-   It logs `connected to database` and `migrated users, notes and refresh_tokens tables`, then listens on port 8080.
+   It logs `connected to database`, `migrated tables` and `listening`, then serves on port 8080. Press Ctrl+C to stop it gracefully (see [Graceful shutdown](#graceful-shutdown)).
 
    Upgrading a v3 database: v4 adds a required `notes.user_id` column, so notes created before v4 (which have no owner) must be deleted first, e.g. `docker exec notes-db psql -U postgres -d notes -c 'DELETE FROM notes'`.
 
@@ -43,10 +43,11 @@ Read from environment variables, or from `.env` in development (`.env` is never 
 
 | Variable | Required | Default |
 |---|---|---|
+| `APP_ENV` | no | `development` (human-readable logs); `production` gives JSON logs |
 | `PORT` | no | `8080` |
 | `DATABASE_URL` | yes | |
 | `JWT_SECRET` | yes, at least 32 characters | |
-| `LOG_LEVEL` | no | `info` (`debug` turns on Gin debug mode) |
+| `LOG_LEVEL` | no | `info`; one of `debug`, `info`, `warn`, `error` (`debug` also logs every SQL query and turns on Gin debug mode) |
 | `CORS_ALLOWED_ORIGINS` | no | none; comma-separated origins such as `http://localhost:3000,https://notes.example.com` |
 | `TRUSTED_PROXIES` | no | none; comma-separated IPs or CIDR ranges of your reverse proxies |
 
@@ -62,7 +63,8 @@ A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_
 | POST | `/api/v1/auth/logout` | Revoke a refresh token | 204, no body | 400 |
 | GET | `/api/v1/auth/me` 🔒 | The logged-in user | 200 + the user | 401 |
 | POST | `/api/v1/notes` 🔒 | Create a note owned by you | 201 + the note | 400, 401 |
-| GET | `/health` | Liveness check (also answers `HEAD`) | 200 `{"status":"ok"}` | |
+| GET | `/healthz` | Liveness: the process is up (also answers `HEAD`) | 200 `{"status":"ok"}` | |
+| GET | `/readyz` | Readiness: pings PostgreSQL (2 s timeout) | 200 `{"status":"ok","checks":{"database":"ok"}}` | 503 `{"status":"unavailable","checks":{"database":"unreachable"}}` |
 | GET | `/api/v1/notes` 🔒 | List **your** notes; `?search=` filters by title, `?sort=` orders them | 200 + list | 400, 401 |
 | GET | `/api/v1/notes/:id` 🔒 | Get one of your notes | 200 + the note | 400, 401, 403, 404 |
 | PUT | `/api/v1/notes/:id` 🔒 | Update title, body and priority of your note | 200 + the note | 400, 401, 403, 404 |
@@ -163,10 +165,52 @@ The client IP comes from Gin's `ClientIP()`. By default no proxy is trusted, so 
 | `Cache-Control` | `no-store`, so tokens and notes are not cached |
 
 ```bash
-curl -I localhost:8080/health
+curl -I localhost:8080/healthz
 ```
 
 **govulncheck.** `govulncheck ./...` (v1.10.0, database of 2026-11-24) first reported one finding, [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859): an HTTP/1 server crash in the standard library's `net/http`, present in Go 1.27.3 and fixed in 1.27.4. The API reaches it through `gin.Engine.Run`. It was fixed by adding `toolchain go1.27.4` to `go.mod`; the scan is now clean (`No vulnerabilities found.`).
+
+## Logging
+
+All logs go through [zap](https://github.com/uber-go/zap); nothing uses `log.Print` or `fmt.Print`. `APP_ENV=production` writes one JSON object per line (for log search tools), `development` writes readable console lines. `LOG_LEVEL` sets the minimum level.
+
+**Request IDs.** `RequestID` runs first: it keeps an incoming `X-Request-ID` if it is 1–64 characters of `A-Z a-z 0-9 . _ -`, otherwise it generates a random 32-character hex id, and it always returns the id in the `X-Request-ID` response header. `RequestLogger` runs right after it, so every line carries the id.
+
+**One line per request** with `request_id`, `method`, `path`, `status`, `latency`, `client_ip`, `bytes` and, when a valid token was sent, `user_id`. 5xx is logged at `error`, 4xx at `warn`, the rest at `info`; `/healthz` and `/readyz` log at `debug` so frequent probes do not flood the logs. The query string, headers and bodies are never logged, so tokens, passwords and search terms stay out of the logs.
+
+```json
+{"level":"info","ts":"2026-12-03T12:09:46.193+0530","caller":"handler/observability.go:74","msg":"request","env":"production","request_id":"7a6db41546424ee56c5d98acfb69b9ec","method":"GET","path":"/api/v1/notes","status":200,"latency":0.0018,"client_ip":"127.0.0.1","bytes":2,"user_id":25}
+```
+
+Unexpected errors (500s), recovered panics (with a stack trace) and failed readiness checks are logged with the same `request_id`, so `grep <id>` finds every line of a failing request. GORM logs through zap too: query errors and queries slower than 200 ms at `warn`, every query at `debug`, always with `$1` placeholders instead of values, so emails and password hashes never reach the logs.
+
+## Health checks
+
+- `/healthz` (liveness) only says the process can answer HTTP. It never touches the database, so a database outage does not make the platform restart a healthy API.
+- `/readyz` (readiness) pings PostgreSQL and returns `503` when it cannot reach it, so a load balancer stops sending traffic until the database is back; it returns `200` again on its own once the database is reachable.
+
+Both answer `GET` and `HEAD`, skip CORS and rate limiting (a platform may poll them every few seconds from one IP), and still get the security headers and a request ID.
+
+```bash
+curl -i localhost:8080/readyz                                    # 200
+docker stop notes-db && curl -i localhost:8080/readyz            # 503; /healthz stays 200
+docker start notes-db && curl -i localhost:8080/readyz           # 200 again
+```
+
+## Graceful shutdown
+
+The server is an explicit `http.Server` (not `r.Run()`). `signal.NotifyContext` waits for Ctrl+C (`SIGINT`) or `SIGTERM`; then it logs `shutting down`, stops accepting new connections and calls `srv.Shutdown` with a 10-second timeout so requests already running can finish. It logs `shutdown complete` once they have. If a request is still running after 10 seconds, it logs `graceful shutdown failed, closing connections` and closes them.
+
+This was checked with a temporary `/debug/slow` endpoint (removed before committing) that sleeps for 5 seconds:
+
+```
+12:20:03.883  INFO  slow request started   {"request_id": "cdfec765..."}
+12:20:04.895  INFO  shutting down          {"timeout": "10s"}          <- Ctrl+C one second in
+12:20:08.884  INFO  request                {"request_id": "cdfec765...", "path": "/debug/slow", "status": 200, "latency": "5.000992439s"}
+12:20:09.116  INFO  shutdown complete
+```
+
+A new request sent during shutdown was refused, the slow request still got its `200`, and with a 20-second request the server gave up after exactly 10 seconds.
 
 ## Errors
 
@@ -233,7 +277,7 @@ curl -i -X POST $B/auth/refresh -H 'Content-Type: application/json' \
 curl -i -X POST $B/auth/logout -H 'Content-Type: application/json' \
   -d '{"refresh_token":"<the new refresh_token>"}'                                 # 204
 
-curl -I localhost:8080/health                                                     # 200 + security headers
+curl -I localhost:8080/healthz                                                    # 200 + security headers and X-Request-ID
 curl -i -X OPTIONS $B/notes -H 'Origin: http://localhost:3000' \
   -H 'Access-Control-Request-Method: GET'                                          # 204 + Access-Control-* headers
 curl -i -X OPTIONS $B/notes -H 'Origin: https://evil.example' \
@@ -251,14 +295,15 @@ Import `postman/notes-api.postman_collection.json`, then run the collection top 
 
 ```
 notes-api/
-├── cmd/api/main.go          loads config, connects, migrates, builds the services, starts the router
+├── cmd/api/main.go          config, logger, database, router, http.Server with graceful shutdown
 ├── internal/
 │   ├── config/              Config struct and Load(): .env, defaults and validation
-│   ├── database/            connects to PostgreSQL with GORM
+│   ├── logger/              builds the zap logger from APP_ENV and LOG_LEVEL
+│   ├── database/            connects to PostgreSQL with GORM, logging through zap
 │   ├── model/               Note, User and RefreshToken
 │   ├── repository/          note, user and refresh-token repositories (every query uses WithContext)
 │   ├── service/             NoteService (ownership), AuthService (bcrypt, JWT, refresh), UserService
-│   └── handler/             NewRouter (all routes), DTOs, handlers, AuthRequired, RequireRole, CORS, RateLimiter, SecurityHeaders, ErrorHandler
+│   └── handler/             NewRouter (all routes), DTOs, handlers, RequestID, RequestLogger, probes, auth, CORS, rate limits, headers, errors
 ├── pkg/
 │   ├── apperror/            AppError and error codes
 │   └── response/            ErrorResponse and ValidationDetails
@@ -270,7 +315,7 @@ notes-api/
 | Package | Kind | What it covers |
 |---|---|---|
 | `internal/service` | unit, in-memory fake repositories | create validation, ownership on get/update/delete, sort allow-list, register (duplicate email, weak password), login failures, refresh rotation/reuse/expiry, JWT parsing (expired, forged, `alg: none`, HS512) |
-| `internal/handler` | `httptest` against the real router (`NewRouter`) with real services and fake repositories | every auth and notes endpoint with a success case and its 400/401/403/404/409 failures, plus rate limits (429), CORS, security headers, hidden 500s and panic recovery |
+| `internal/handler` | `httptest` against the real router (`NewRouter`) with real services and fake repositories | every auth and notes endpoint with a success case and its 400/401/403/404/409 failures, plus rate limits (429), CORS, security headers, hidden 500s, panic recovery, request IDs, the request log line (fields and level, captured with zap's observer) and `/healthz`/`/readyz` with the database up and down |
 | `internal/repository` | integration, real PostgreSQL | CRUD, owner scoping, every sort order, unique indexes, foreign keys and `ON DELETE CASCADE`, `DELETE ... RETURNING` for refresh tokens, SQL injection attempts |
 
 Every test builds its own fakes; the integration tests create their own users and delete them with `t.Cleanup`. Tests use bcrypt's minimum cost so the service suite runs in well under a second; production still uses cost 12.
@@ -290,4 +335,4 @@ go tool cover -html=cover.out                          # line-by-line report in 
 go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
 ```
 
-Current coverage is 76.4% in total: `internal/handler` 96.3%, `internal/service` 93.6%, `internal/repository` 88.5%. `cmd/api`, `internal/config`, `internal/database` and the small `pkg/` packages have no tests of their own; the handler tests exercise `pkg/apperror` and `pkg/response` indirectly, but Go only counts coverage inside each package's own tests.
+Current coverage is 70.8% in total: `internal/handler` 97.3%, `internal/service` 93.6%, `internal/repository` 88.5%. `cmd/api` (startup and graceful shutdown, checked by hand as shown above), `internal/config`, `internal/database`, `internal/logger` and the small `pkg/` packages have no tests of their own; the handler tests exercise `pkg/apperror` and `pkg/response` indirectly, but Go only counts coverage inside each package's own tests.

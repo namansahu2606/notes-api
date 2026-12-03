@@ -2,16 +2,17 @@ package handler
 
 import (
 	"errors"
-	"log"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/namansahu2606/notes-api/internal/service"
 	"github.com/namansahu2606/notes-api/pkg/apperror"
 	"github.com/namansahu2606/notes-api/pkg/response"
+	"go.uber.org/zap"
 )
 
-func ErrorHandler() gin.HandlerFunc {
+func ErrorHandler(log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
 
@@ -34,15 +35,15 @@ func ErrorHandler() gin.HandlerFunc {
 				Message: "Note not found",
 			})
 		default:
-			log.Printf("unexpected error on %s %s: %v", c.Request.Method, c.Request.URL.Path, err)
+			requestLog(c, log).Error("unexpected error", zap.Error(err))
 			c.AbortWithStatusJSON(http.StatusInternalServerError, internalError())
 		}
 	}
 }
 
-func Recovery() gin.HandlerFunc {
-	return gin.CustomRecovery(func(c *gin.Context, recovered any) {
-		log.Printf("panic: %v", recovered)
+func Recovery(log *zap.Logger) gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, recovered any) {
+		requestLog(c, log).Error("panic recovered", zap.Any("panic", recovered), zap.Stack("stack"))
 		c.AbortWithStatusJSON(http.StatusInternalServerError, internalError())
 	})
 }
