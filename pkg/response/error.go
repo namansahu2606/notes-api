@@ -3,6 +3,7 @@ package response
 import (
 	"errors"
 	"strings"
+	"unicode"
 
 	"github.com/go-playground/validator/v10"
 )
@@ -18,7 +19,7 @@ func ValidationDetails(err error) map[string]string {
 	var ve validator.ValidationErrors
 	if errors.As(err, &ve) {
 		for _, fe := range ve {
-			field := strings.ToLower(fe.Field())
+			field := snakeCase(fe.Field())
 			switch fe.Tag() {
 			case "required":
 				out[field] = "is required"
@@ -36,4 +37,18 @@ func ValidationDetails(err error) map[string]string {
 		}
 	}
 	return out
+}
+
+func snakeCase(name string) string {
+	var b strings.Builder
+	for i, r := range name {
+		if unicode.IsUpper(r) {
+			if i > 0 {
+				b.WriteByte('_')
+			}
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

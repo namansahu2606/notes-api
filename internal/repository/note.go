@@ -23,9 +23,9 @@ func (r *GormNoteRepository) Create(ctx context.Context, n model.Note) (model.No
 	return n, nil
 }
 
-func (r *GormNoteRepository) List(ctx context.Context, search string) ([]model.Note, error) {
+func (r *GormNoteRepository) List(ctx context.Context, userID uint, search string) ([]model.Note, error) {
 	notes := []model.Note{}
-	q := r.db.WithContext(ctx).Order("created_at DESC").Order("id DESC")
+	q := r.db.WithContext(ctx).Where("user_id = ?", userID).Order("created_at DESC").Order("id DESC")
 	if search != "" {
 		q = q.Where("title ILIKE ?", "%"+search+"%")
 	}

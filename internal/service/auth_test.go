@@ -48,10 +48,61 @@ func (r *fakeUserRepo) FindByEmail(ctx context.Context, email string) (model.Use
 	return u, nil
 }
 
+func (r *fakeUserRepo) FindByID(ctx context.Context, id uint) (model.User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, u := range r.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return model.User{}, model.ErrUserNotFound
+}
+
+func (r *fakeUserRepo) List(ctx context.Context) ([]model.User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	users := []model.User{}
+	for _, u := range r.users {
+		users = append(users, u)
+	}
+	return users, nil
+}
+
+type fakeRefreshRepo struct {
+	mu     sync.Mutex
+	tokens map[string]model.RefreshToken
+}
+
+func (r *fakeRefreshRepo) Create(ctx context.Context, t model.RefreshToken) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tokens[t.TokenHash] = t
+	return nil
+}
+
+func (r *fakeRefreshRepo) Consume(ctx context.Context, hash string) (model.RefreshToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tokens[hash]
+	if !ok {
+		return model.RefreshToken{}, model.ErrRefreshTokenNotFound
+	}
+	delete(r.tokens, hash)
+	return t, nil
+}
+
+func (r *fakeRefreshRepo) Delete(ctx context.Context, hash string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.tokens, hash)
+	return nil
+}
+
 func newTestAuthService(t *testing.T) (*AuthService, *fakeUserRepo) {
 	t.Helper()
 	repo := newFakeUserRepo()
-	svc := NewAuthService(repo, testSecret)
+	svc := NewAuthService(repo, &fakeRefreshRepo{tokens: map[string]model.RefreshToken{}}, testSecret)
 	return svc, repo
 }
 
@@ -140,7 +191,8 @@ func TestLogin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			token, err := svc.Login(context.Background(), tt.email, tt.password)
+			pair, err := svc.Login(context.Background(), tt.email, tt.password)
+			token := pair.AccessToken
 
 			if tt.wantCode != "" {
 				if got := errorCode(err); got != tt.wantCode {
@@ -183,11 +235,11 @@ func TestLoginTokenRejectedWithOtherSecret(t *testing.T) {
 	if _, err := svc.Register(context.Background(), "ana@example.com", "correct-horse"); err != nil {
 		t.Fatal(err)
 	}
-	token, err := svc.Login(context.Background(), "ana@example.com", "correct-horse")
+	pair, err := svc.Login(context.Background(), "ana@example.com", "correct-horse")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = jwt.Parse(token, func(*jwt.Token) (any, error) {
+	_, err = jwt.Parse(pair.AccessToken, func(*jwt.Token) (any, error) {
 		return []byte("a-completely-different-secret-value-123"), nil
 	})
 	if err == nil {
