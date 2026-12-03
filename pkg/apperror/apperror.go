@@ -6,6 +6,8 @@ const (
 	CodeNotFound           = "NOT_FOUND"
 	CodeEmailTaken         = "EMAIL_TAKEN"
 	CodeInvalidCredentials = "INVALID_CREDENTIALS"
+	CodeUnauthorized       = "UNAUTHORIZED"
+	CodeForbidden          = "FORBIDDEN"
 	CodeInternal           = "INTERNAL"
 )
 
@@ -25,4 +27,12 @@ func Validation(message string, details map[string]string) *AppError {
 
 func InvalidJSON(message string) *AppError {
 	return &AppError{Code: CodeInvalidJSON, Message: message}
+}
+
+func Unauthorized(message string) *AppError {
+	return &AppError{Code: CodeUnauthorized, Message: message}
+}
+
+func Forbidden(message string) *AppError {
+	return &AppError{Code: CodeForbidden, Message: message}
 }

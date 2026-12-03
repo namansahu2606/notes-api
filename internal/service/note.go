@@ -10,11 +10,14 @@ import (
 
 const defaultPriority = "medium"
 
-var ErrNotFound = model.ErrNotFound
+var (
+	ErrNotFound  = model.ErrNotFound
+	ErrForbidden = apperror.Forbidden("You do not have access to this note")
+)
 
 type NoteRepository interface {
 	Create(ctx context.Context, n model.Note) (model.Note, error)
-	List(ctx context.Context, search string) ([]model.Note, error)
+	List(ctx context.Context, userID uint, search string) ([]model.Note, error)
 	Get(ctx context.Context, id uint) (model.Note, error)
 	Update(ctx context.Context, id uint, title, body, priority string) (model.Note, error)
 	Delete(ctx context.Context, id uint) error
@@ -28,7 +31,7 @@ func NewNoteService(repo NoteRepository) *NoteService {
 	return &NoteService{repo: repo}
 }
 
-func (s *NoteService) Create(ctx context.Context, title, body, priority string, pinned bool) (model.Note, error) {
+func (s *NoteService) Create(ctx context.Context, actor Actor, title, body, priority string, pinned bool) (model.Note, error) {
 	title = strings.TrimSpace(title)
 	if err := validateTitle(title); err != nil {
 		return model.Note{}, err
@@ -36,26 +39,49 @@ func (s *NoteService) Create(ctx context.Context, title, body, priority string, 
 	if priority == "" {
 		priority = defaultPriority
 	}
-	return s.repo.Create(ctx, model.Note{Title: title, Body: body, Priority: priority, Pinned: pinned})
+	return s.repo.Create(ctx, model.Note{
+		UserID:   actor.UserID,
+		Title:    title,
+		Body:     body,
+		Priority: priority,
+		Pinned:   pinned,
+	})
 }
 
-func (s *NoteService) List(ctx context.Context, search string) ([]model.Note, error) {
-	return s.repo.List(ctx, strings.TrimSpace(search))
+func (s *NoteService) List(ctx context.Context, actor Actor, search string) ([]model.Note, error) {
+	return s.repo.List(ctx, actor.UserID, strings.TrimSpace(search))
 }
 
-func (s *NoteService) Get(ctx context.Context, id uint) (model.Note, error) {
-	return s.repo.Get(ctx, id)
+func (s *NoteService) Get(ctx context.Context, actor Actor, id uint) (model.Note, error) {
+	note, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return model.Note{}, err
+	}
+	if note.UserID != actor.UserID {
+		return model.Note{}, ErrForbidden
+	}
+	return note, nil
 }
 
-func (s *NoteService) Update(ctx context.Context, id uint, title, body, priority string) (model.Note, error) {
+func (s *NoteService) Update(ctx context.Context, actor Actor, id uint, title, body, priority string) (model.Note, error) {
 	title = strings.TrimSpace(title)
 	if err := validateTitle(title); err != nil {
+		return model.Note{}, err
+	}
+	if _, err := s.Get(ctx, actor, id); err != nil {
 		return model.Note{}, err
 	}
 	return s.repo.Update(ctx, id, title, body, priority)
 }
 
-func (s *NoteService) Delete(ctx context.Context, id uint) error {
+func (s *NoteService) Delete(ctx context.Context, actor Actor, id uint) error {
+	note, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if note.UserID != actor.UserID && !actor.IsAdmin() {
+		return ErrForbidden
+	}
 	return s.repo.Delete(ctx, id)
 }
 

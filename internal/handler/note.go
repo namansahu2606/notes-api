@@ -39,7 +39,7 @@ func (h *NoteHandler) Create(c *gin.Context) {
 		c.Error(bindError(err))
 		return
 	}
-	note, err := h.svc.Create(c.Request.Context(), req.Title, req.Body, req.Priority, req.Pinned)
+	note, err := h.svc.Create(c.Request.Context(), actorFrom(c), req.Title, req.Body, req.Priority, req.Pinned)
 	if err != nil {
 		c.Error(err)
 		return
@@ -48,7 +48,7 @@ func (h *NoteHandler) Create(c *gin.Context) {
 }
 
 func (h *NoteHandler) List(c *gin.Context) {
-	notes, err := h.svc.List(c.Request.Context(), c.Query("search"))
+	notes, err := h.svc.List(c.Request.Context(), actorFrom(c), c.Query("search"))
 	if err != nil {
 		c.Error(err)
 		return
@@ -62,7 +62,7 @@ func (h *NoteHandler) Get(c *gin.Context) {
 		c.Error(err)
 		return
 	}
-	note, err := h.svc.Get(c.Request.Context(), id)
+	note, err := h.svc.Get(c.Request.Context(), actorFrom(c), id)
 	if err != nil {
 		c.Error(err)
 		return
@@ -81,7 +81,7 @@ func (h *NoteHandler) Update(c *gin.Context) {
 		c.Error(bindError(err))
 		return
 	}
-	note, err := h.svc.Update(c.Request.Context(), id, req.Title, req.Body, req.Priority)
+	note, err := h.svc.Update(c.Request.Context(), actorFrom(c), id, req.Title, req.Body, req.Priority)
 	if err != nil {
 		c.Error(err)
 		return
@@ -95,7 +95,7 @@ func (h *NoteHandler) Delete(c *gin.Context) {
 		c.Error(err)
 		return
 	}
-	if err := h.svc.Delete(c.Request.Context(), id); err != nil {
+	if err := h.svc.Delete(c.Request.Context(), actorFrom(c), id); err != nil {
 		c.Error(err)
 		return
 	}

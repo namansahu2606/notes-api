@@ -28,19 +28,22 @@ func main() {
 	}
 	log.Println("connected to database")
 
-	if err := db.AutoMigrate(&model.User{}, &model.Note{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Note{}, &model.RefreshToken{}); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
-	log.Println("migrated users and notes tables")
+	log.Println("migrated users, notes and refresh_tokens tables")
 
 	noteRepo := repository.NewGormNoteRepository(db)
 	userRepo := repository.NewGormUserRepository(db)
+	refreshRepo := repository.NewGormRefreshTokenRepository(db)
 
 	noteSvc := service.NewNoteService(noteRepo)
-	authSvc := service.NewAuthService(userRepo, cfg.JWTSecret)
+	authSvc := service.NewAuthService(userRepo, refreshRepo, cfg.JWTSecret)
+	userSvc := service.NewUserService(userRepo)
 
 	notes := handler.NewNoteHandler(noteSvc)
-	auth := handler.NewAuthHandler(authSvc)
+	auth := handler.NewAuthHandler(authSvc, userSvc)
+	admin := handler.NewAdminHandler(userSvc)
 
 	r := gin.New()
 	r.Use(gin.Logger(), handler.Recovery(), handler.ErrorHandler())
@@ -49,12 +52,24 @@ func main() {
 	{
 		v1.POST("/auth/register", auth.Register)
 		v1.POST("/auth/login", auth.Login)
+		v1.POST("/auth/refresh", auth.Refresh)
+		v1.POST("/auth/logout", auth.Logout)
 
-		v1.POST("/notes", notes.Create)
-		v1.GET("/notes", notes.List)
-		v1.GET("/notes/:id", notes.Get)
-		v1.PUT("/notes/:id", notes.Update)
-		v1.DELETE("/notes/:id", notes.Delete)
+		protected := v1.Group("", handler.AuthRequired(authSvc))
+		{
+			protected.GET("/auth/me", auth.Me)
+
+			protected.POST("/notes", notes.Create)
+			protected.GET("/notes", notes.List)
+			protected.GET("/notes/:id", notes.Get)
+			protected.PUT("/notes/:id", notes.Update)
+			protected.DELETE("/notes/:id", notes.Delete)
+
+			adminGroup := protected.Group("/admin", handler.RequireRole(service.RoleAdmin))
+			{
+				adminGroup.GET("/users", admin.ListUsers)
+			}
+		}
 	}
 
 	log.Printf("listening on :%s", cfg.Port)

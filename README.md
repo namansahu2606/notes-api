@@ -2,7 +2,7 @@
 
 A notes REST API built with Gin, GORM and PostgreSQL, using a handler → service → repository layout.
 
-This is **v3**: users can register and log in to get a JWT. Notes are not tied to users yet, so anyone can still read and change every note; note owners come in v4.
+This is **v4**: every notes route needs a JWT, each note belongs to the user who created it, admins get their own routes, and short-lived access tokens are renewed with rotating refresh tokens.
 
 ## Requirements
 
@@ -33,7 +33,9 @@ This is **v3**: users can register and log in to get a JWT. Notes are not tied t
    go run ./cmd/api
    ```
 
-   It logs `connected to database` and `migrated users and notes tables`, then listens on port 8080.
+   It logs `connected to database` and `migrated users, notes and refresh_tokens tables`, then listens on port 8080.
+
+   Upgrading a v3 database: v4 adds a required `notes.user_id` column, so notes created before v4 (which have no owner) must be deleted first, e.g. `docker exec notes-db psql -U postgres -d notes -c 'DELETE FROM notes'`.
 
 ## Settings
 
@@ -53,18 +55,25 @@ A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_
 | Method | Path | Does | Success | Errors |
 |---|---|---|---|---|
 | POST | `/api/v1/auth/register` | Create an account | 201 + the user | 400, 409 |
-| POST | `/api/v1/auth/login` | Log in | 200 + a JWT | 400, 401 |
-| POST | `/api/v1/notes` | Create a note | 201 + the note | 400 |
-| GET | `/api/v1/notes` | List notes, newest first; `?search=` filters by title | 200 + list | |
-| GET | `/api/v1/notes/:id` | Get one note | 200 + the note | 400, 404 |
-| PUT | `/api/v1/notes/:id` | Update title, body and priority | 200 + the note | 400, 404 |
-| DELETE | `/api/v1/notes/:id` | Delete a note | 204, no body | 400, 404 |
+| POST | `/api/v1/auth/login` | Log in | 200 + access and refresh tokens | 400, 401 |
+| POST | `/api/v1/auth/refresh` | Swap a refresh token for new tokens | 200 + access and refresh tokens | 400, 401 |
+| POST | `/api/v1/auth/logout` | Revoke a refresh token | 204, no body | 400 |
+| GET | `/api/v1/auth/me` 🔒 | The logged-in user | 200 + the user | 401 |
+| POST | `/api/v1/notes` 🔒 | Create a note owned by you | 201 + the note | 400, 401 |
+| GET | `/api/v1/notes` 🔒 | List **your** notes, newest first; `?search=` filters by title | 200 + list | 401 |
+| GET | `/api/v1/notes/:id` 🔒 | Get one of your notes | 200 + the note | 400, 401, 403, 404 |
+| PUT | `/api/v1/notes/:id` 🔒 | Update title, body and priority of your note | 200 + the note | 400, 401, 403, 404 |
+| DELETE | `/api/v1/notes/:id` 🔒 | Delete your note (admins: any note) | 204, no body | 400, 401, 403, 404 |
+| GET | `/api/v1/admin/users` 🔒 admin | List all users | 200 + list | 401, 403 |
+
+🔒 needs the header `Authorization: Bearer <token>`.
 
 A note:
 
 ```json
 {
   "id": 1,
+  "user_id": 1,
   "title": "Learning Go",
   "body": "Slices, maps and interfaces",
   "pinned": true,
@@ -91,13 +100,29 @@ A note:
 
 The password is hashed with bcrypt (cost 12) before it is stored; the response and the logs never contain it or its hash. Emails are stored in lower case, and a unique index on `users.email` rejects duplicates with `409 EMAIL_TAKEN`, even when two requests arrive at the same time.
 
-**Log in** with the same body to get a token:
+**Log in** with the same body to get tokens:
 
 ```json
-{"token": "eyJhbGciOiJIUzI1NiIs...", "token_type": "Bearer", "expires_in": 900}
+{"token": "eyJhbGciOiJIUzI1NiIs...", "token_type": "Bearer", "expires_in": 900, "refresh_token": "q3J0..."}
 ```
 
-The token is an HS256 JWT signed with `JWT_SECRET`. Its claims are `sub` (user id), `role` (`user` by default), `iat` and `exp` (15 minutes later). A wrong password or unknown email both return `401 INVALID_CREDENTIALS`, so the API does not reveal which emails exist.
+`token` is an HS256 JWT signed with `JWT_SECRET`. Its claims are `sub` (user id), `role` (`user` by default), `iat` and `exp` (15 minutes later). A wrong password or unknown email both return `401 INVALID_CREDENTIALS`, so the API does not reveal which emails exist.
+
+**Call protected routes** with the header exactly as `Authorization: Bearer <token>` (one space, no quotes). `AuthRequired` parses the token with `jwt.WithValidMethods([]string{"HS256"})`, so `alg: none` or any other algorithm is rejected, and it requires `exp`. It then puts `user_id` and `role` in the Gin context for the handlers. A missing or malformed header, a bad signature or an expired token all return `401 UNAUTHORIZED`; the message says which (`Token is expired` means call `/auth/refresh` or log in again).
+
+**Refresh** with `{"refresh_token": "..."}` before or after the access token expires. Refresh tokens are 32 random bytes, valid for 7 days, and only their SHA-256 hash is stored (`refresh_tokens.token_hash`). Each refresh deletes the old one in the same statement that reads it (`DELETE ... RETURNING`) and returns a new pair, so a refresh token works exactly once. **Log out** with the same body to delete it; it returns 204 even if the token was already gone.
+
+### Ownership
+
+Each note has a `user_id`, set from the token on create (never from the request body). `NoteService` enforces ownership: lists only contain your notes, and getting, updating or deleting someone else's note returns `403 FORBIDDEN`. Deleting a user deletes their notes and refresh tokens (`ON DELETE CASCADE`).
+
+### Admins
+
+`RequireRole("admin")` guards the `/api/v1/admin` group. Admins can list users and delete any note. There is no endpoint that grants the admin role; promote a user in the database, then log in again (or refresh) so the new role is in the token:
+
+```bash
+docker exec notes-db psql -U postgres -d notes -c "UPDATE users SET role='admin' WHERE email='naman@example.com'"
+```
 
 ## Notes
 
@@ -123,6 +148,8 @@ Every error response has the same shape:
 | 400 | `VALIDATION_FAILED` | a field breaks a rule, or the id is not a positive integer; `details` maps each field to its message |
 | 400 | `INVALID_JSON` | the body is not valid JSON |
 | 401 | `INVALID_CREDENTIALS` | wrong email or password on login |
+| 401 | `UNAUTHORIZED` | missing, malformed, expired or wrongly signed access token, or an unknown, used or expired refresh token |
+| 403 | `FORBIDDEN` | the note belongs to another user, or the route needs the admin role |
 | 404 | `NOT_FOUND` | no note with that id |
 | 409 | `EMAIL_TAKEN` | registering an email that already has an account |
 | 500 | `INTERNAL` | anything unexpected, including a panic; the details are logged on the server, never sent to the client |
@@ -132,35 +159,40 @@ Every error response has the same shape:
 ## Try it with curl
 
 ```bash
-curl -i -X POST localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' \
+B=localhost:8080/api/v1
+curl -i -X POST $B/auth/register -H 'Content-Type: application/json' \
   -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 201
-curl -i -X POST localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' \
-  -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 409 EMAIL_TAKEN
-curl -i -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"naman@example.com","password":"correct-horse"}'                    # 200 + token
-curl -i -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+curl -i -X POST $B/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"naman@example.com","password":"wrong-horse"}'                      # 401 INVALID_CREDENTIALS
 
-curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
+LOGIN=$(curl -s -X POST $B/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"naman@example.com","password":"correct-horse"}')
+TOKEN=$(echo "$LOGIN" | jq -r .token)
+REFRESH=$(echo "$LOGIN" | jq -r .refresh_token)
+AUTH="Authorization: Bearer $TOKEN"
+
+curl -i $B/notes                                                                   # 401, no token
+curl -i $B/auth/me -H "$AUTH"                                                      # 200
+curl -i -X POST $B/notes -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"title":"Learning Go","body":"Slices, maps and interfaces","pinned":true,"priority":"high"}'  # 201
-curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
-  -d '{"title":"Shopping list","body":"Milk, bread"}'                               # 201
-curl -i localhost:8080/api/v1/notes                                                # 200, newest first
-curl -i 'localhost:8080/api/v1/notes?search=go'                                    # 200, only "Learning Go"
-curl -i "localhost:8080/api/v1/notes?search=%27%3B%20DROP%20TABLE%20notes%3B--"    # 200, []
-curl -i localhost:8080/api/v1/notes/1                                              # 200
-curl -i -X PUT localhost:8080/api/v1/notes/1 -H 'Content-Type: application/json' \
-  -d '{"title":"Learning Go, part 2","body":"Goroutines and channels"}'            # 200
-curl -i -X POST localhost:8080/api/v1/notes -H 'Content-Type: application/json' \
-  -d '{"title":"x","priority":"urgent"}'                                           # 400 VALIDATION_FAILED
-curl -i localhost:8080/api/v1/notes/abc                                            # 400
-curl -i -X DELETE localhost:8080/api/v1/notes/1                                    # 204
-curl -i localhost:8080/api/v1/notes/1                                              # 404 NOT_FOUND
+curl -i $B/notes -H "$AUTH"                                                        # 200, only your notes
+curl -i "$B/notes?search=go" -H "$AUTH"                                            # 200
+curl -i -X PUT $B/notes/1 -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"title":"Learning Go, part 2","body":"Goroutines and channels"}'            # 200 (403 if not yours)
+curl -i $B/admin/users -H "$AUTH"                                                  # 403 unless admin
+curl -i -X DELETE $B/notes/1 -H "$AUTH"                                            # 204
+
+curl -i -X POST $B/auth/refresh -H 'Content-Type: application/json' \
+  -d "{\"refresh_token\":\"$REFRESH\"}"                                           # 200, new pair
+curl -i -X POST $B/auth/refresh -H 'Content-Type: application/json' \
+  -d "{\"refresh_token\":\"$REFRESH\"}"                                           # 401, already used
+curl -i -X POST $B/auth/logout -H 'Content-Type: application/json' \
+  -d '{"refresh_token":"<the new refresh_token>"}'                                 # 204
 ```
 
 ## Try it with Postman
 
-Import `postman/notes-api.postman_collection.json`, then run the collection top to bottom (Collection → Run). Each request has tests that check its status code; **Create a note** stores the new id in the `noteId` variable for the later requests. Change the `baseUrl` collection variable if the API is not on `localhost:8080`.
+Import `postman/notes-api.postman_collection.json`, then run the collection top to bottom (Collection → Run). Each request has tests that check its status code. The collection sends `Authorization: Bearer {{token}}` on every request; **Log in** fills `token` and `refreshToken`, and **Create a note** stores the new id in `noteId`. A second user (B) checks that A's note is hidden and returns 403, and the last requests refresh, reuse the old refresh token (401), log out and refresh again (401). Change the `baseUrl` collection variable if the API is not on `localhost:8080`.
 
 ## Layout
 
@@ -170,10 +202,10 @@ notes-api/
 ├── internal/
 │   ├── config/              Config struct and Load(): .env, defaults and validation
 │   ├── database/            connects to PostgreSQL with GORM
-│   ├── model/               Note and User
-│   ├── repository/          GormNoteRepository and GormUserRepository (every query uses WithContext)
-│   ├── service/             NoteService and AuthService (bcrypt, JWT) with their repository interfaces
-│   └── handler/             request DTOs with binding tags, auth and note handlers, ErrorHandler and Recovery
+│   ├── model/               Note, User and RefreshToken
+│   ├── repository/          note, user and refresh-token repositories (every query uses WithContext)
+│   ├── service/             NoteService (ownership), AuthService (bcrypt, JWT, refresh), UserService
+│   └── handler/             DTOs, auth/note/admin handlers, AuthRequired, RequireRole, ErrorHandler, Recovery
 ├── pkg/
 │   ├── apperror/            AppError and error codes
 │   └── response/            ErrorResponse and ValidationDetails

@@ -17,12 +17,17 @@ type LoginRequest struct {
 	Password string `json:"password" binding:"required"`
 }
 
-type AuthHandler struct {
-	svc *service.AuthService
+type RefreshRequest struct {
+	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
-func NewAuthHandler(svc *service.AuthService) *AuthHandler {
-	return &AuthHandler{svc: svc}
+type AuthHandler struct {
+	auth  *service.AuthService
+	users *service.UserService
+}
+
+func NewAuthHandler(auth *service.AuthService, users *service.UserService) *AuthHandler {
+	return &AuthHandler{auth: auth, users: users}
 }
 
 func (h *AuthHandler) Register(c *gin.Context) {
@@ -31,7 +36,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		c.Error(bindError(err))
 		return
 	}
-	user, err := h.svc.Register(c.Request.Context(), req.Email, req.Password)
+	user, err := h.auth.Register(c.Request.Context(), req.Email, req.Password)
 	if err != nil {
 		c.Error(err)
 		return
@@ -45,14 +50,55 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		c.Error(bindError(err))
 		return
 	}
-	token, err := h.svc.Login(c.Request.Context(), req.Email, req.Password)
+	pair, err := h.auth.Login(c.Request.Context(), req.Email, req.Password)
 	if err != nil {
 		c.Error(err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"token":      token,
-		"token_type": "Bearer",
-		"expires_in": int(service.TokenTTL.Seconds()),
-	})
+	c.JSON(http.StatusOK, tokenResponse(pair))
+}
+
+func (h *AuthHandler) Refresh(c *gin.Context) {
+	var req RefreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.Error(bindError(err))
+		return
+	}
+	pair, err := h.auth.Refresh(c.Request.Context(), req.RefreshToken)
+	if err != nil {
+		c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, tokenResponse(pair))
+}
+
+func (h *AuthHandler) Logout(c *gin.Context) {
+	var req RefreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.Error(bindError(err))
+		return
+	}
+	if err := h.auth.Logout(c.Request.Context(), req.RefreshToken); err != nil {
+		c.Error(err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *AuthHandler) Me(c *gin.Context) {
+	user, err := h.users.Me(c.Request.Context(), actorFrom(c))
+	if err != nil {
+		c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, user)
+}
+
+func tokenResponse(pair service.TokenPair) gin.H {
+	return gin.H{
+		"token":         pair.AccessToken,
+		"token_type":    "Bearer",
+		"expires_in":    int(service.TokenTTL.Seconds()),
+		"refresh_token": pair.RefreshToken,
+	}
 }
