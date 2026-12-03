@@ -11,6 +11,7 @@ import (
 
 	"github.com/namansahu2606/notes-api/internal/database"
 	"github.com/namansahu2606/notes-api/internal/model"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -25,7 +26,7 @@ func openTestDB(t *testing.T) *gorm.DB {
 	if dsn == "" {
 		dsn = defaultTestDSN
 	}
-	db, err := database.Connect(dsn)
+	db, err := database.Connect(dsn, zap.NewNop())
 	if err != nil {
 		t.Fatalf("connect to test database (start Docker and the notes-db container, or set TEST_DATABASE_URL, or run go test -short): %v", err)
 	}

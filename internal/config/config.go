@@ -17,6 +17,7 @@ import (
 const minJWTSecretLength = 32
 
 type Config struct {
+	AppEnv      string
 	Port        string
 	DatabaseURL string
 	JWTSecret   string
@@ -32,6 +33,7 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
+		AppEnv:      getenv("APP_ENV", "development"),
 		Port:        getenv("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		JWTSecret:   os.Getenv("JWT_SECRET"),
@@ -50,6 +52,9 @@ func Load() (Config, error) {
 func (c Config) validate() error {
 	var problems []error
 
+	if !slices.Contains([]string{"development", "production"}, c.AppEnv) {
+		problems = append(problems, fmt.Errorf("APP_ENV must be development or production, got %q", c.AppEnv))
+	}
 	if port, err := strconv.Atoi(c.Port); err != nil || port < 1 || port > 65535 {
 		problems = append(problems, fmt.Errorf("PORT must be a number between 1 and 65535, got %q", c.Port))
 	}

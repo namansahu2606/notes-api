@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "notes-api",
-    "description": "Requests for notes-api v5. Run the collection top to bottom: 'Register' picks a fresh email, 'Log in' stores the access token in token and the refresh token in refreshToken, and every request sends 'Authorization: Bearer {{token}}' through the collection auth. A second user (B) checks that notes are private, and the last requests rotate and revoke the refresh token. It logs in 3 times, so wait a minute between runs or the 5-per-minute login limit returns 429.",
+    "description": "Requests for notes-api v7. Run the collection top to bottom: 'Register' picks a fresh email, 'Log in' stores the access token in token and the refresh token in refreshToken, and every request sends 'Authorization: Bearer {{token}}' through the collection auth. A second user (B) checks that notes are private, and the last requests rotate and revoke the refresh token. It logs in 3 times, so wait a minute between runs or the 5-per-minute login limit returns 429.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -48,7 +48,7 @@
   ],
   "item": [
     {
-      "name": "Health check with security headers",
+      "name": "Liveness and request ID (/healthz)",
       "event": [
         {
           "listen": "test",
@@ -61,7 +61,8 @@
               "  pm.expect(pm.response.headers.get('X-Frame-Options')).to.eql('DENY');",
               "  pm.expect(pm.response.headers.get('Content-Security-Policy')).to.include(\"default-src 'none'\");",
               "  pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');",
-              "});"
+              "});",
+              "pm.test('X-Request-ID header', () => pm.expect(pm.response.headers.get('X-Request-ID')).to.match(/^[0-9a-f]{32}$/));"
             ]
           }
         }
@@ -71,7 +72,29 @@
         "auth": {
           "type": "noauth"
         },
-        "url": "{{rootUrl}}/health"
+        "url": "{{rootUrl}}/healthz"
+      }
+    },
+    {
+      "name": "Readiness (/readyz)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK while the database is up', () => pm.response.to.have.status(200));",
+              "pm.test('database check ok', () => pm.expect(pm.response.json().checks.database).to.eql('ok'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "{{rootUrl}}/readyz"
       }
     },
     {
