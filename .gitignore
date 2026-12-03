@@ -10,3 +10,7 @@
 .idea/
 .vscode/
 .DS_Store
+
+# Test coverage output
+cover.out
+cover.html
