@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/namansahu2606/notes-api/internal/config"
@@ -10,6 +12,11 @@ import (
 	"github.com/namansahu2606/notes-api/internal/model"
 	"github.com/namansahu2606/notes-api/internal/repository"
 	"github.com/namansahu2606/notes-api/internal/service"
+)
+
+const (
+	globalRateLimit = 100
+	loginRateLimit  = 5
 )
 
 func main() {
@@ -46,12 +53,24 @@ func main() {
 	admin := handler.NewAdminHandler(userSvc)
 
 	r := gin.New()
-	r.Use(gin.Logger(), handler.Recovery(), handler.ErrorHandler())
+	if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		log.Fatalf("trusted proxies: %v", err)
+	}
+	r.Use(gin.Logger(), handler.Recovery(), handler.SecurityHeaders(), handler.ErrorHandler())
+	if len(cfg.CORSAllowedOrigins) > 0 {
+		r.Use(handler.CORS(cfg.CORSAllowedOrigins))
+	}
+	r.Use(handler.NewRateLimiter(globalRateLimit, time.Minute).Middleware())
+	loginLimiter := handler.NewRateLimiter(loginRateLimit, time.Minute)
+
+	r.Match([]string{http.MethodGet, http.MethodHead}, "/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 
 	v1 := r.Group("/api/v1")
 	{
 		v1.POST("/auth/register", auth.Register)
-		v1.POST("/auth/login", auth.Login)
+		v1.POST("/auth/login", loginLimiter.Middleware(), auth.Login)
 		v1.POST("/auth/refresh", auth.Refresh)
 		v1.POST("/auth/logout", auth.Logout)
 

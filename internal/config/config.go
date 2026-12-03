@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -18,6 +21,9 @@ type Config struct {
 	DatabaseURL string
 	JWTSecret   string
 	LogLevel    string
+
+	CORSAllowedOrigins []string
+	TrustedProxies     []string
 }
 
 func Load() (Config, error) {
@@ -30,6 +36,9 @@ func Load() (Config, error) {
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		JWTSecret:   os.Getenv("JWT_SECRET"),
 		LogLevel:    getenv("LOG_LEVEL", "info"),
+
+		CORSAllowedOrigins: splitList(os.Getenv("CORS_ALLOWED_ORIGINS")),
+		TrustedProxies:     splitList(os.Getenv("TRUSTED_PROXIES")),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -57,7 +66,42 @@ func (c Config) validate() error {
 		problems = append(problems, fmt.Errorf("LOG_LEVEL must be debug, info, warn or error, got %q", c.LogLevel))
 	}
 
+	for _, origin := range c.CORSAllowedOrigins {
+		if err := validateOrigin(origin); err != nil {
+			problems = append(problems, fmt.Errorf("CORS_ALLOWED_ORIGINS: %w", err))
+		}
+	}
+	for _, proxy := range c.TrustedProxies {
+		if net.ParseIP(proxy) == nil {
+			if _, _, err := net.ParseCIDR(proxy); err != nil {
+				problems = append(problems, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR range", proxy))
+			}
+		}
+	}
+
 	return errors.Join(problems...)
+}
+
+func validateOrigin(origin string) error {
+	if origin == "*" {
+		return errors.New(`"*" is not allowed because credentials are allowed; list each origin`)
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("%q must look like scheme://host[:port], e.g. http://localhost:3000", origin)
+	}
+	return nil
+}
+
+func splitList(value string) []string {
+	var items []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 func getenv(key, fallback string) string {

@@ -48,7 +48,7 @@ func (h *NoteHandler) Create(c *gin.Context) {
 }
 
 func (h *NoteHandler) List(c *gin.Context) {
-	notes, err := h.svc.List(c.Request.Context(), actorFrom(c), c.Query("search"))
+	notes, err := h.svc.List(c.Request.Context(), actorFrom(c), c.Query("search"), c.Query("sort"))
 	if err != nil {
 		c.Error(err)
 		return

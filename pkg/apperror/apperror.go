@@ -8,6 +8,7 @@ const (
 	CodeInvalidCredentials = "INVALID_CREDENTIALS"
 	CodeUnauthorized       = "UNAUTHORIZED"
 	CodeForbidden          = "FORBIDDEN"
+	CodeRateLimited        = "RATE_LIMITED"
 	CodeInternal           = "INTERNAL"
 )
 
@@ -35,4 +36,8 @@ func Unauthorized(message string) *AppError {
 
 func Forbidden(message string) *AppError {
 	return &AppError{Code: CodeForbidden, Message: message}
+}
+
+func TooManyRequests(message string) *AppError {
+	return &AppError{Code: CodeRateLimited, Message: message}
 }
