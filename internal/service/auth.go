@@ -57,16 +57,24 @@ type TokenPair struct {
 }
 
 type AuthService struct {
-	users     UserRepository
-	refresh   RefreshTokenRepository
-	secret    []byte
-	now       func() time.Time
-	dummyHash []byte
+	users      UserRepository
+	refresh    RefreshTokenRepository
+	secret     []byte
+	bcryptCost int
+	now        func() time.Time
+	dummyHash  []byte
 }
 
-func NewAuthService(users UserRepository, refresh RefreshTokenRepository, secret string) *AuthService {
-	dummy, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), BcryptCost)
-	return &AuthService{users: users, refresh: refresh, secret: []byte(secret), now: time.Now, dummyHash: dummy}
+func NewAuthService(users UserRepository, refresh RefreshTokenRepository, secret string, bcryptCost int) *AuthService {
+	dummy, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), bcryptCost)
+	return &AuthService{
+		users:      users,
+		refresh:    refresh,
+		secret:     []byte(secret),
+		bcryptCost: bcryptCost,
+		now:        time.Now,
+		dummyHash:  dummy,
+	}
 }
 
 func (s *AuthService) Register(ctx context.Context, email, password string) (model.User, error) {
@@ -78,7 +86,7 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (mod
 		return model.User{}, apperror.Validation("Request body is invalid", map[string]string{"password": "must be at least 8 characters"})
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.bcryptCost)
 	if err != nil {
 		return model.User{}, err
 	}

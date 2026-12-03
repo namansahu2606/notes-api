@@ -2,7 +2,7 @@
 
 A notes REST API built with Gin, GORM and PostgreSQL, using a handler → service → repository layout.
 
-This is **v5**: on top of JWT auth, note ownership, admin routes and refresh tokens (v4), it adds a SQL injection audit with a `?sort=` allow-list, CORS from config, per-IP rate limits, security headers and a clean `govulncheck`.
+This is **v6**: JWT auth, note ownership, admin routes, refresh tokens (v4) and the security hardening of v5 (injection-safe queries, CORS, rate limits, security headers), now covered by service, handler and PostgreSQL integration tests.
 
 ## Requirements
 
@@ -251,28 +251,43 @@ Import `postman/notes-api.postman_collection.json`, then run the collection top 
 
 ```
 notes-api/
-├── cmd/api/main.go          loads config, connects, migrates, wires the layers, starts Gin
+├── cmd/api/main.go          loads config, connects, migrates, builds the services, starts the router
 ├── internal/
 │   ├── config/              Config struct and Load(): .env, defaults and validation
 │   ├── database/            connects to PostgreSQL with GORM
 │   ├── model/               Note, User and RefreshToken
 │   ├── repository/          note, user and refresh-token repositories (every query uses WithContext)
 │   ├── service/             NoteService (ownership), AuthService (bcrypt, JWT, refresh), UserService
-│   └── handler/             DTOs, handlers, AuthRequired, RequireRole, CORS, RateLimiter, SecurityHeaders, ErrorHandler
+│   └── handler/             NewRouter (all routes), DTOs, handlers, AuthRequired, RequireRole, CORS, RateLimiter, SecurityHeaders, ErrorHandler
 ├── pkg/
 │   ├── apperror/            AppError and error codes
 │   └── response/            ErrorResponse and ValidationDetails
 └── postman/                 Postman collection
 ```
 
+## Tests
+
+| Package | Kind | What it covers |
+|---|---|---|
+| `internal/service` | unit, in-memory fake repositories | create validation, ownership on get/update/delete, sort allow-list, register (duplicate email, weak password), login failures, refresh rotation/reuse/expiry, JWT parsing (expired, forged, `alg: none`, HS512) |
+| `internal/handler` | `httptest` against the real router (`NewRouter`) with real services and fake repositories | every auth and notes endpoint with a success case and its 400/401/403/404/409 failures, plus rate limits (429), CORS, security headers, hidden 500s and panic recovery |
+| `internal/repository` | integration, real PostgreSQL | CRUD, owner scoping, every sort order, unique indexes, foreign keys and `ON DELETE CASCADE`, `DELETE ... RETURNING` for refresh tokens, SQL injection attempts |
+
+Every test builds its own fakes; the integration tests create their own users and delete them with `t.Cleanup`. Tests use bcrypt's minimum cost so the service suite runs in well under a second; production still uses cost 12.
+
+The integration tests use the `notes_test` database in the same container (create it once with `docker exec notes-db createdb -U postgres notes_test`), or `TEST_DATABASE_URL` if set. `go test -short ./...` skips them, so it needs no database.
+
 ## Check
 
 ```bash
 go build ./...
 go vet ./...
-go test ./...
-TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/notes?sslmode=disable' go test ./internal/repository/
+go test -short ./...                                   # unit and handler tests only, no database
+go test ./...                                          # also the PostgreSQL integration tests
+go test -race -coverprofile=cover.out ./...            # race detector and coverage
+go tool cover -func=cover.out | tail -1                # total
+go tool cover -html=cover.out                          # line-by-line report in the browser
 go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
 ```
 
-The repository test is skipped unless `TEST_DATABASE_URL` is set. It creates two throwaway users and deletes them (and their notes) afterwards.
+Current coverage is 76.4% in total: `internal/handler` 96.3%, `internal/service` 93.6%, `internal/repository` 88.5%. `cmd/api`, `internal/config`, `internal/database` and the small `pkg/` packages have no tests of their own; the handler tests exercise `pkg/apperror` and `pkg/response` indirectly, but Go only counts coverage inside each package's own tests.
