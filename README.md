@@ -2,11 +2,11 @@
 
 A notes REST API built with Gin, GORM and PostgreSQL, using a handler → service → repository layout.
 
-This is **v4**: every notes route needs a JWT, each note belongs to the user who created it, admins get their own routes, and short-lived access tokens are renewed with rotating refresh tokens.
+This is **v5**: on top of JWT auth, note ownership, admin routes and refresh tokens (v4), it adds a SQL injection audit with a `?sort=` allow-list, CORS from config, per-IP rate limits, security headers and a clean `govulncheck`.
 
 ## Requirements
 
-- Go 1.27 or newer
+- Go 1.27.4 or newer (`go.mod` pins `toolchain go1.27.4`, so an older Go downloads it automatically)
 - Docker (for PostgreSQL)
 
 ## Setup
@@ -47,8 +47,10 @@ Read from environment variables, or from `.env` in development (`.env` is never 
 | `DATABASE_URL` | yes | |
 | `JWT_SECRET` | yes, at least 32 characters | |
 | `LOG_LEVEL` | no | `info` (`debug` turns on Gin debug mode) |
+| `CORS_ALLOWED_ORIGINS` | no | none; comma-separated origins such as `http://localhost:3000,https://notes.example.com` |
+| `TRUSTED_PROXIES` | no | none; comma-separated IPs or CIDR ranges of your reverse proxies |
 
-A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_URL is required`.
+A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_URL is required` or `CORS_ALLOWED_ORIGINS: "*" is not allowed because credentials are allowed; list each origin`.
 
 ## Endpoints
 
@@ -60,7 +62,8 @@ A missing or invalid setting stops startup with a clear message, e.g. `DATABASE_
 | POST | `/api/v1/auth/logout` | Revoke a refresh token | 204, no body | 400 |
 | GET | `/api/v1/auth/me` 🔒 | The logged-in user | 200 + the user | 401 |
 | POST | `/api/v1/notes` 🔒 | Create a note owned by you | 201 + the note | 400, 401 |
-| GET | `/api/v1/notes` 🔒 | List **your** notes, newest first; `?search=` filters by title | 200 + list | 401 |
+| GET | `/health` | Liveness check (also answers `HEAD`) | 200 `{"status":"ok"}` | |
+| GET | `/api/v1/notes` 🔒 | List **your** notes; `?search=` filters by title, `?sort=` orders them | 200 + list | 400, 401 |
 | GET | `/api/v1/notes/:id` 🔒 | Get one of your notes | 200 + the note | 400, 401, 403, 404 |
 | PUT | `/api/v1/notes/:id` 🔒 | Update title, body and priority of your note | 200 + the note | 400, 401, 403, 404 |
 | DELETE | `/api/v1/notes/:id` 🔒 | Delete your note (admins: any note) | 204, no body | 400, 401, 403, 404 |
@@ -126,7 +129,44 @@ docker exec notes-db psql -U postgres -d notes -c "UPDATE users SET role='admin'
 
 ## Notes
 
-- `?search=` matches titles case-insensitively (`title ILIKE '%go%'`) using a parameterised query, so input like `'; DROP TABLE notes;--` is treated as text, not SQL.
+- `?search=` matches titles case-insensitively (`title ILIKE ?`) using a parameterised query, so input like `' OR '1'='1` is treated as text, not SQL. `%` and `_` in the search are escaped, so they match literally instead of acting as wildcards.
+- `?sort=` takes one of `-created_at` (default, newest first), `created_at`, `-updated_at`, `updated_at`, `title`, `-title`. Anything else returns `400 VALIDATION_FAILED`; the value is never put into SQL, it only picks one of these fixed `ORDER BY` columns.
+
+## Security
+
+**SQL injection.** Every query goes through GORM with `?` placeholders; none is built with `fmt.Sprintf` or string concatenation, and the only user-controlled ordering (`?sort=`) goes through an allow-list. `TestListSearchCannotEscapeOwnerScope` in `internal/repository` runs payloads like `' OR '1'='1`, `'; DROP TABLE notes;--` and `%' OR user_id <> 0 --` against PostgreSQL and checks that only the caller's own matching notes come back.
+
+**CORS.** Browser requests are allowed only from the origins in `CORS_ALLOWED_ORIGINS` (exact scheme, host and port), with credentials allowed and the `Authorization` and `Content-Type` headers. A preflight from any other origin gets `403` with no `Access-Control-*` headers, so the browser blocks the call. `*` is rejected at startup because it cannot be combined with credentials. With no origins set, the CORS middleware is off and browsers on other origins cannot call the API. `curl` ignores CORS, so a request that works in curl can still fail in the browser; then check the exact origin is in the list.
+
+**Rate limits** (per client IP, sliding one-minute window):
+
+| Scope | Limit |
+|---|---|
+| every request | 100 per minute |
+| `POST /api/v1/auth/login` | 5 per minute |
+
+Going over returns `429 RATE_LIMITED` with a `Retry-After` header in seconds. The counters are kept in memory, so they reset on restart and are per instance.
+
+The client IP comes from Gin's `ClientIP()`. By default no proxy is trusted, so `X-Forwarded-For` is ignored and a client cannot dodge the limit by faking it. Behind a reverse proxy or load balancer, put its address in `TRUSTED_PROXIES`; otherwise every request appears to come from the proxy and everyone shares one limit.
+
+**Security headers** on every response, including errors and 404s:
+
+| Header | Value |
+|---|---|
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` |
+| `Referrer-Policy` | `no-referrer` |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` (browsers only honour it over HTTPS) |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` |
+| `Cache-Control` | `no-store`, so tokens and notes are not cached |
+
+```bash
+curl -I localhost:8080/health
+```
+
+**govulncheck.** `govulncheck ./...` (v1.10.0, database of 2026-11-24) first reported one finding, [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859): an HTTP/1 server crash in the standard library's `net/http`, present in Go 1.27.3 and fixed in 1.27.4. The API reaches it through `gin.Engine.Run`. It was fixed by adding `toolchain go1.27.4` to `go.mod`; the scan is now clean (`No vulnerabilities found.`).
 
 ## Errors
 
@@ -151,6 +191,7 @@ Every error response has the same shape:
 | 401 | `UNAUTHORIZED` | missing, malformed, expired or wrongly signed access token, or an unknown, used or expired refresh token |
 | 403 | `FORBIDDEN` | the note belongs to another user, or the route needs the admin role |
 | 404 | `NOT_FOUND` | no note with that id |
+| 429 | `RATE_LIMITED` | over the rate limit; wait for `Retry-After` seconds |
 | 409 | `EMAIL_TAKEN` | registering an email that already has an account |
 | 500 | `INTERNAL` | anything unexpected, including a panic; the details are logged on the server, never sent to the client |
 
@@ -177,6 +218,9 @@ curl -i -X POST $B/notes -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"title":"Learning Go","body":"Slices, maps and interfaces","pinned":true,"priority":"high"}'  # 201
 curl -i $B/notes -H "$AUTH"                                                        # 200, only your notes
 curl -i "$B/notes?search=go" -H "$AUTH"                                            # 200
+curl -i "$B/notes?sort=title" -H "$AUTH"                                           # 200, A to Z
+curl -i "$B/notes?sort=title;DROP%20TABLE%20notes" -H "$AUTH"                      # 400, not in the allow-list
+curl -i -G $B/notes --data-urlencode "search=' OR '1'='1" -H "$AUTH"              # 200, only your matching notes
 curl -i -X PUT $B/notes/1 -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"title":"Learning Go, part 2","body":"Goroutines and channels"}'            # 200 (403 if not yours)
 curl -i $B/admin/users -H "$AUTH"                                                  # 403 unless admin
@@ -188,11 +232,20 @@ curl -i -X POST $B/auth/refresh -H 'Content-Type: application/json' \
   -d "{\"refresh_token\":\"$REFRESH\"}"                                           # 401, already used
 curl -i -X POST $B/auth/logout -H 'Content-Type: application/json' \
   -d '{"refresh_token":"<the new refresh_token>"}'                                 # 204
+
+curl -I localhost:8080/health                                                     # 200 + security headers
+curl -i -X OPTIONS $B/notes -H 'Origin: http://localhost:3000' \
+  -H 'Access-Control-Request-Method: GET'                                          # 204 + Access-Control-* headers
+curl -i -X OPTIONS $B/notes -H 'Origin: https://evil.example' \
+  -H 'Access-Control-Request-Method: GET'                                          # 403, no CORS headers
+for i in 1 2 3 4 5 6; do curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/auth/login \
+  -H 'Content-Type: application/json' -d '{"email":"naman@example.com","password":"wrong"}'; done
+                                                                                   # 401 x5, then 429
 ```
 
 ## Try it with Postman
 
-Import `postman/notes-api.postman_collection.json`, then run the collection top to bottom (Collection → Run). Each request has tests that check its status code. The collection sends `Authorization: Bearer {{token}}` on every request; **Log in** fills `token` and `refreshToken`, and **Create a note** stores the new id in `noteId`. A second user (B) checks that A's note is hidden and returns 403, and the last requests refresh, reuse the old refresh token (401), log out and refresh again (401). Change the `baseUrl` collection variable if the API is not on `localhost:8080`.
+Import `postman/notes-api.postman_collection.json`, then run the collection top to bottom (Collection → Run). Each request has tests that check its status code. The collection sends `Authorization: Bearer {{token}}` on every request; **Log in** fills `token` and `refreshToken`, and **Create a note** stores the new id in `noteId`. A second user (B) checks that A's note is hidden and returns 403, and the last requests refresh, reuse the old refresh token (401), log out and refresh again (401). The collection logs in 3 times, so running it twice within a minute hits the 5-per-minute login limit (429); wait a minute between runs. Change the `rootUrl` and `baseUrl` collection variables if the API is not on `localhost:8080`.
 
 ## Layout
 
@@ -205,7 +258,7 @@ notes-api/
 │   ├── model/               Note, User and RefreshToken
 │   ├── repository/          note, user and refresh-token repositories (every query uses WithContext)
 │   ├── service/             NoteService (ownership), AuthService (bcrypt, JWT, refresh), UserService
-│   └── handler/             DTOs, auth/note/admin handlers, AuthRequired, RequireRole, ErrorHandler, Recovery
+│   └── handler/             DTOs, handlers, AuthRequired, RequireRole, CORS, RateLimiter, SecurityHeaders, ErrorHandler
 ├── pkg/
 │   ├── apperror/            AppError and error codes
 │   └── response/            ErrorResponse and ValidationDetails
@@ -217,5 +270,9 @@ notes-api/
 ```bash
 go build ./...
 go vet ./...
-go test ./internal/service/...
+go test ./...
+TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/notes?sslmode=disable' go test ./internal/repository/
+go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
 ```
+
+The repository test is skipped unless `TEST_DATABASE_URL` is set. It creates two throwaway users and deletes them (and their notes) afterwards.

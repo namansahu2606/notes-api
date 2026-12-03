@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/namansahu2606/notes-api/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type GormNoteRepository struct {
@@ -23,12 +25,13 @@ func (r *GormNoteRepository) Create(ctx context.Context, n model.Note) (model.No
 	return n, nil
 }
 
-func (r *GormNoteRepository) List(ctx context.Context, userID uint, search string) ([]model.Note, error) {
+func (r *GormNoteRepository) List(ctx context.Context, userID uint, query model.NoteQuery) ([]model.Note, error) {
 	notes := []model.Note{}
-	q := r.db.WithContext(ctx).Where("user_id = ?", userID).Order("created_at DESC").Order("id DESC")
-	if search != "" {
-		q = q.Where("title ILIKE ?", "%"+search+"%")
+	q := r.db.WithContext(ctx).Where("user_id = ?", userID)
+	if query.Search != "" {
+		q = q.Where("title ILIKE ?", "%"+escapeLike(query.Search)+"%")
 	}
+	q = q.Order(orderBy(query.Sort))
 	if err := q.Find(&notes).Error; err != nil {
 		return nil, err
 	}
@@ -70,6 +73,32 @@ func (r *GormNoteRepository) Delete(ctx context.Context, id uint) error {
 		return model.ErrNotFound
 	}
 	return nil
+}
+
+func orderBy(sort model.NoteSort) clause.OrderBy {
+	column, desc := "created_at", true
+	switch sort {
+	case model.SortOldest:
+		column, desc = "created_at", false
+	case model.SortRecentUpdate:
+		column, desc = "updated_at", true
+	case model.SortOldestUpdate:
+		column, desc = "updated_at", false
+	case model.SortTitleAsc:
+		column, desc = "title", false
+	case model.SortTitleDesc:
+		column, desc = "title", true
+	}
+	return clause.OrderBy{Columns: []clause.OrderByColumn{
+		{Column: clause.Column{Name: column}, Desc: desc},
+		{Column: clause.Column{Name: "id"}, Desc: desc},
+	}}
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
 }
 
 func mapError(err error) error {

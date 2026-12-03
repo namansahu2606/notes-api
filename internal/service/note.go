@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/namansahu2606/notes-api/internal/model"
@@ -17,7 +18,7 @@ var (
 
 type NoteRepository interface {
 	Create(ctx context.Context, n model.Note) (model.Note, error)
-	List(ctx context.Context, userID uint, search string) ([]model.Note, error)
+	List(ctx context.Context, userID uint, query model.NoteQuery) ([]model.Note, error)
 	Get(ctx context.Context, id uint) (model.Note, error)
 	Update(ctx context.Context, id uint, title, body, priority string) (model.Note, error)
 	Delete(ctx context.Context, id uint) error
@@ -48,8 +49,25 @@ func (s *NoteService) Create(ctx context.Context, actor Actor, title, body, prio
 	})
 }
 
-func (s *NoteService) List(ctx context.Context, actor Actor, search string) ([]model.Note, error) {
-	return s.repo.List(ctx, actor.UserID, strings.TrimSpace(search))
+func (s *NoteService) List(ctx context.Context, actor Actor, search, sort string) ([]model.Note, error) {
+	order := model.SortNewest
+	if sort != "" {
+		order = model.NoteSort(sort)
+		if !slices.Contains(model.NoteSorts, order) {
+			return nil, apperror.Validation("Query is invalid", map[string]string{
+				"sort": "must be one of: " + sortList(),
+			})
+		}
+	}
+	return s.repo.List(ctx, actor.UserID, model.NoteQuery{Search: strings.TrimSpace(search), Sort: order})
+}
+
+func sortList() string {
+	names := make([]string, len(model.NoteSorts))
+	for i, s := range model.NoteSorts {
+		names[i] = string(s)
+	}
+	return strings.Join(names, " ")
 }
 
 func (s *NoteService) Get(ctx context.Context, actor Actor, id uint) (model.Note, error) {
